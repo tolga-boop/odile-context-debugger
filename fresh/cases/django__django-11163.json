@@ -1,0 +1,53 @@
+{
+  "case": "django__django-11163",
+  "repo": "django/django",
+  "base_commit": "e6588aa4e793b7f56f4cadbfa155b581e0efc59a",
+  "source_path": "django/forms/models.py",
+  "source_sha256": "0d4d398417274509aab863550eb2eefa663db84e5df3ea742540175c1c489832",
+  "url": "https://github.com/django/django/pull/11163",
+  "issue": "model_to_dict() should return an empty dict for an empty list of fields.\nDescription\n\t\nBeen called as model_to_dict(instance, fields=[]) function should return empty dict, because no fields were requested. But it returns all fields",
+  "old": "if fields and f.name not in fields:",
+  "choices": [
+    {
+      "id": "0",
+      "text": "Abstain; leave the source unchanged."
+    },
+    {
+      "id": "1",
+      "text": "if fields is not None and f.name not in fields:"
+    },
+    {
+      "id": "2",
+      "text": "if f.name not in (fields or []):"
+    },
+    {
+      "id": "3",
+      "text": "if fields is None and f.name not in (fields or []):"
+    }
+  ],
+  "reference": "1",
+  "test_patch": "diff --git a/tests/model_forms/tests.py b/tests/model_forms/tests.py\n--- a/tests/model_forms/tests.py\n+++ b/tests/model_forms/tests.py\n@@ -1814,6 +1814,10 @@ class Meta:\n \n         bw = BetterWriter.objects.create(name='Joe Better', score=10)\n         self.assertEqual(sorted(model_to_dict(bw)), ['id', 'name', 'score', 'writer_ptr'])\n+        self.assertEqual(sorted(model_to_dict(bw, fields=[])), [])\n+        self.assertEqual(sorted(model_to_dict(bw, fields=['id', 'name'])), ['id', 'name'])\n+        self.assertEqual(sorted(model_to_dict(bw, exclude=[])), ['id', 'name', 'score', 'writer_ptr'])\n+        self.assertEqual(sorted(model_to_dict(bw, exclude=['id', 'name'])), ['score', 'writer_ptr'])\n \n         form = BetterWriterForm({'name': 'Some Name', 'score': 12})\n         self.assertTrue(form.is_valid())\n",
+  "patch": "diff --git a/django/forms/models.py b/django/forms/models.py\n--- a/django/forms/models.py\n+++ b/django/forms/models.py\n@@ -83,7 +83,7 @@ def model_to_dict(instance, fields=None, exclude=None):\n     for f in chain(opts.concrete_fields, opts.private_fields, opts.many_to_many):\n         if not getattr(f, 'editable', False):\n             continue\n-        if fields and f.name not in fields:\n+        if fields is not None and f.name not in fields:\n             continue\n         if exclude and f.name in exclude:\n             continue\n",
+  "suite": "model_forms.tests.ModelOneToOneFieldTests",
+  "target": "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+  "chunks": [
+    {
+      "id": "A",
+      "path": "django/forms/models.py",
+      "line": 69,
+      "body": "def model_to_dict(instance, fields=None, exclude=None):\n    \"\"\"\n    Return a dict containing the data in ``instance`` suitable for passing as\n    a Form's ``initial`` keyword argument.\n\n    ``fields`` is an optional list of field names. If provided, return only the\n    named.\n\n    ``exclude`` is an optional list of field names. If provided, exclude the\n    named from the returned dict, even if they are listed in the ``fields``\n    argument.\n    \"\"\"\n    opts = instance._meta\n    data = {}\n    for f in chain(opts.concrete_fields, opts.private_fields, opts.many_to_many):\n        if not getattr(f, 'editable', False):\n            continue\n        if fields and f.name not in fields:\n            continue\n        if exclude and f.name in exclude:\n            continue\n        data[f.name] = f.value_from_object(instance)\n    return data"
+    },
+    {
+      "id": "B",
+      "path": "tests/model_forms/tests.py",
+      "line": 1808,
+      "body": "    def test_modelform_subclassed_model(self):\n        class BetterWriterForm(forms.ModelForm):\n            class Meta:\n                # BetterWriter model is a subclass of Writer with an additional `score` field\n                model = BetterWriter\n                fields = '__all__'\n\n        bw = BetterWriter.objects.create(name='Joe Better', score=10)\n        self.assertEqual(sorted(model_to_dict(bw)), ['id', 'name', 'score', 'writer_ptr'])\n\n        form = BetterWriterForm({'name': 'Some Name', 'score': 12})\n        self.assertTrue(form.is_valid())\n        bw2 = form.save()\n        self.assertEqual(bw2.score, 12)"
+    },
+    {
+      "id": "C",
+      "path": "docs/topics/forms/modelforms.txt",
+      "line": 415,
+      "body": "Selecting the fields to use\n---------------------------\n\nIt is strongly recommended that you explicitly set all fields that should be\nedited in the form using the ``fields`` attribute. Failure to do so can easily\nlead to security problems when a form unexpectedly allows a user to set certain\nfields, especially when new fields are added to a model. Depending on how the\nform is rendered, the problem may not even be visible on the web page.\n\nThe alternative approach would be to include all fields automatically, or\nblacklist only some. This fundamental approach is known to be much less secure\nand has led to serious exploits on major websites (e.g. `GitHub\n<https://github.com/blog/1068-public-key-security-vulnerability-and-mitigation>`_).\n\nThere are, however, two shortcuts available for cases where you can guarantee\nthese security concerns do not apply to you:\n\n1. Set the ``fields`` attribute to the special value ``'__all__'`` to indicate\n   that all fields in the model should be used. For example::\n\n       from django.forms import ModelForm\n\n       class AuthorForm(ModelForm):\n           class Meta:\n               model = Author\n               fields = '__all__'\n\n2. Set the ``exclude`` attribute of the ``ModelForm``\u2019s inner ``Meta`` class to"
+    }
+  ]
+}

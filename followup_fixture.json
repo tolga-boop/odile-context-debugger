@@ -1,0 +1,36 @@
+{
+  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "versions": {
+    "mlx": "0.32.5",
+    "mlx-lm": "0.32.2",
+    "transformers": "5.24.1"
+  },
+  "case": "django__django-10880",
+  "base_commit": "838e432e3e5519c5383d12018e6c78f8ec7833c1",
+  "issue": "Query syntax error with condition and distinct combination\nDescription\n\t\nA Count annotation containing both a Case condition and a distinct=True param produces a query error on Django 2.2 (whatever the db backend). A space is missing at least (... COUNT(DISTINCTCASE WHEN ...).\n",
+  "chunks": [
+    {
+      "id": "A",
+      "path": "django/db/models/aggregates.py",
+      "body": "\"\"\"\nClasses to represent the definitions of aggregate functions.\n\"\"\"\nfrom django.core.exceptions import FieldError\nfrom django.db.models.expressions import Case, Func, Star, When\nfrom django.db.models.fields import IntegerField\nfrom django.db.models.functions.mixins import (\n    FixDurationInputMixin, NumericOutputFieldMixin,\n)\n\n__all__ = [\n    'Aggregate', 'Avg', 'Count', 'Max', 'Min', 'StdDev', 'Sum', 'Variance',\n]\n\n\nclass Aggregate(Func):\n    template = '%(function)s(%(distinct)s%(expressions)s)'\n    contains_aggregate = True\n    name = None\n    filter_template = '%s FILTER (WHERE %%(filter)s)'\n    window_compatible = True\n    allow_distinct = False\n\n    def __init__(self, *expressions, distinct=False, filter=None, **extra):\n        if distinct and not self.allow_distinct:\n            raise TypeError(\"%s does not allow distinct.\" % self.__class__.__name__)\n        self.distinct = distinct\n        self.filter = filter\n        super().__init__(*expressions, **extra)\n\n    def get_source_fields(self):\n        # Don't return the filter expression since it's not a source field.",
+      "line": 1
+    },
+    {
+      "id": "B",
+      "path": "docs/ref/models/expressions.txt",
+      "body": "-------------------------------------\n\nCreating your own aggregate is extremely easy. At a minimum, you need\nto define ``function``, but you can also completely customize the\nSQL that is generated. Here's a brief example::\n\n    from django.db.models import Aggregate\n\n    class Count(Aggregate):\n        # supports COUNT(distinct field)\n        function = 'COUNT'\n        template = '%(function)s(%(distinct)s%(expressions)s)'\n\n        def __init__(self, expression, distinct=False, **extra):\n            super().__init__(\n                expression,\n                distinct='DISTINCT ' if distinct else '',\n                output_field=IntegerField(),\n                **extra\n            )\n\n\n``Value()`` expressions\n-----------------------\n\n.. class:: Value(value, output_field=None)\n\n\nA ``Value()`` object represents the smallest possible component of an\nexpression: a simple value. When you need to represent the value of an integer,\nboolean, or string within an expression, you can wrap that value within a\n``Value()``.",
+      "line": 433
+    },
+    {
+      "id": "D",
+      "path": "django/db/models/aggregates.py",
+      "line": 33,
+      "body": "        return [e._output_field_or_none for e in super().get_source_expressions()]\n\n    def get_source_expressions(self):\n        source_expressions = super().get_source_expressions()\n        if self.filter:\n            return source_expressions + [self.filter]\n        return source_expressions\n\n    def set_source_expressions(self, exprs):\n        self.filter = self.filter and exprs.pop()\n        return super().set_source_expressions(exprs)\n\n    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):\n        # Aggregates are not allowed in UPDATE queries, so ignore for_save\n        c = super().resolve_expression(query, allow_joins, reuse, summarize)\n        c.filter = c.filter and c.filter.resolve_expression(query, allow_joins, reuse, summarize)\n        if not summarize:\n            # Call Aggregate.get_source_expressions() to avoid\n            # returning self.filter and including that in this loop.\n            expressions = super(Aggregate, c).get_source_expressions()\n            for index, expr in enumerate(expressions):\n                if expr.contains_aggregate:\n                    before_resolved = self.get_source_expressions()[index]\n                    name = before_resolved.name if hasattr(before_resolved, 'name') else repr(before_resolved)\n                    raise FieldError(\"Cannot compute %s('%s'): '%s' is an aggregate\" % (c.name, name, name))\n        return c\n\n    @property\n    def default_alias(self):\n        expressions = self.get_source_expressions()\n        if len(expressions) == 1 and hasattr(expressions[0], 'name'):\n            return '%s__%s' % (expressions[0].name, self.name.lower())\n        raise TypeError(\"Complex expressions require an alias\")\n\n    def get_group_by_cols(self):\n        return []\n\n    def as_sql(self, compiler, connection, **extra_context):\n        extra_context['distinct'] = 'DISTINCT' if self.distinct else ''\n        if self.filter:\n            if connection.features.supports_aggregate_filter_clause:\n                filter_sql, filter_params = self.filter.as_sql(compiler, connection)\n                template = self.filter_template % extra_context.get('template', self.template)\n                sql, params = super().as_sql(\n                    compiler, connection, template=template, filter=filter_sql,"
+    }
+  ],
+  "prior_answer": "{\n  \"path\": \"django/db/models/aggregates.py\",\n  \"old\": \"template = '%(function)s(%(distinct)s%(expressions)s)'\",\n  \"new\": \"template = '%(function)s(%(distinct)s %(expressions)s)'\"\n}",
+  "original_retrieval_query": "Count, Case, Distinct, When, Q",
+  "selection_rule": "A and B unchanged; replace C with 45 source lines immediately after A in its pre-fix file. No reference patch in selection.",
+  "prior_answer_note": "Historical ABC response; ABD is a different full prompt."
+}

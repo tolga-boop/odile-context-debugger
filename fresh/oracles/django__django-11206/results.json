@@ -1,0 +1,71 @@
+{
+  "case": "django__django-11206",
+  "base_commit": "571ab44e8a8936014c22e7eebe4948d9611fd7ce",
+  "target": "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers",
+  "suite": "utils_tests.test_numberformat",
+  "baseline_choice": "0",
+  "reference_choice": "3",
+  "python": "Python 3.9.6",
+  "outcomes": {
+    "0": {
+      "target_passed": false,
+      "failed_tests": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ],
+      "other_failed_tests": [],
+      "suite_total": 6,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-0.log",
+      "source_sha256": "c1a69c36faa5ccb972ff4cb9d2d2e1560f16006a285fa54a8719125a013daf20",
+      "regressions": [],
+      "preexisting_failures": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ]
+    },
+    "1": {
+      "target_passed": false,
+      "failed_tests": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ],
+      "other_failed_tests": [],
+      "suite_total": 6,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-1.log",
+      "source_sha256": "2a3bf2b677c5e24ef9fce726210c9354fbea90d8eb50d2e69b6142f55480f30d",
+      "regressions": [],
+      "preexisting_failures": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ]
+    },
+    "2": {
+      "target_passed": false,
+      "failed_tests": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ],
+      "other_failed_tests": [],
+      "suite_total": 6,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-2.log",
+      "source_sha256": "e3b5800dbe5775c10dfea02f824c33a320579d24b589c439ff31fdb60bbec4ac",
+      "regressions": [],
+      "preexisting_failures": [
+        "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers"
+      ]
+    },
+    "3": {
+      "target_passed": true,
+      "failed_tests": [],
+      "other_failed_tests": [],
+      "suite_total": 6,
+      "exit_code": 0,
+      "status": "clean",
+      "log": "choice-3.log",
+      "source_sha256": "291576f9f948f8408000fd552bb99ab93b5c325c001a96ee49d92f22ec70c415",
+      "regressions": [],
+      "preexisting_failures": []
+    }
+  }
+}

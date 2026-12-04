@@ -1,0 +1,127 @@
+# Odile Context Debugger
+
+Which retrieved passage changes whether a generated patch passes a real test? Download this repository and open **[index.html](index.html)** in a browser. Pick a Django bug, toggle one passage, and compare the raw edits from Gemma 3 4B and Qwen3 4B. The viewer works offline. The [results table](fresh/RESULTS.md) lists every subset and identifies single-passage changes between executed test outcomes.
+
+## Two results you can replay
+
+- **Empty form fields, Qwen writing an edit.** Start with implementation A and add form-field documentation C. An existing one-to-one test recovers, taking the suite from 3/5 to 4/5. The empty-field bug still fails.
+- **Tiny decimals, Gemma selecting an edit.** Start with A, B or A+B and add the `floatformat` documentation C. The selected fix changes from option 3 to option 2 and the suite drops from 6/6 to 5/6. The failing assertion expects `0.000` and receives `1.234e-300`. Qwen picked the passing option for all eight subsets.
+
+Across both bugs, 8 of 32 free-writing conditions yielded an applicable edit and none passed its entire suite. Every condition produced identical raw text on its second greedy run.
+
+## What was measured
+
+Two public historical bugs were new to this experiment, [Django #11163](https://github.com/django/django/pull/11163) and [#11206](https://github.com/django/django/pull/11206). A contains pre-fix implementation, B contains neighboring tests, and C contains documentation. Each model saw the same issue text and ordered snippets using its own chat template. Each answered twice, greedily, for all eight subsets, including the empty subset.
+
+- **Write the edit from scratch.** The model can propose one literal file edit or abstain. Only an applicable edit reaches the tests. An absent edit and a test failure have distinct verdicts.
+- **Select a prepared edit.** The model sees a path, the old text and candidate replacements. One option is the upstream fix and option 0 leaves the source alone. A clean selection measures recognition in this setup.
+
+There are 128 captured replies across two bugs. The repeated runs and overlapping subsets do not provide 128 independent examples. The public issues could have been in model pretraining. Each verdict covers the named Django suite. Inclusion changes passage length and sometimes the position of the remaining text. The [fixtures](fresh/cases), [model replies and timings](fresh/runs), [free-edit test logs](fresh/free-oracles), and [candidate test logs](fresh/oracles) are included.
+
+## Verify the recorded experiment
+
+From the repository root, use Python 3.10 or later. The first two commands run the unit checks. The last checks fixture and prompt hashes, pairs repetitions and model arms, and rebuilds the results table and offline viewer from the captured evidence. No downloads or model calls are required.
+
+```sh
+python3 -m unittest test_context_report test_django_case
+python3 -m unittest discover -s fresh -p 'test_*.py'
+python3 fresh/report.py
+```
+
+## Independently reproduce the two new cases
+
+The following commands assume a POSIX shell, Git, Python 3.10+ for the harness, Python 3.9 for the historical tests, and Docker with the user's home directory available for bind mounts. Regenerating answers also requires an Apple Silicon Mac and a recent Python compatible with the pinned MLX packages (e.g. Python 3.12). All commands start at the repository root. Each run writes to a new private directory under your home folder. Downloads are needed during setup.
+
+```sh
+work=$(mktemp -d "$HOME/context-replay.XXXXXX")
+mkdir -p "$work/fresh/runs" "$work/fresh/oracles" "$work/fresh/free-oracles"
+cp -R fresh/cases "$work/fresh/"
+cp fresh/report.py fresh/viewer.html.in "$work/fresh/"
+cp demo.html "$work/"
+git clone --filter=blob:none --no-checkout https://github.com/django/django.git "$work/upstream"
+git -C "$work/upstream" worktree add --detach "$work/11163" e6588aa4e793b7f56f4cadbfa155b581e0efc59a
+git -C "$work/upstream" worktree add --detach "$work/11206" 571ab44e8a8936014c22e7eebe4948d9611fd7ce
+python3.9 -m venv "$work/test-env"
+"$work/test-env/bin/python" -m pip install pytz==2026.2 sqlparse==0.5.5 asgiref==3.11.1
+docker build -f fresh/Dockerfile -t odile-context-test:py39 fresh/
+```
+
+To **grade the bundled answers**, copy them into the new directory and skip ahead to “Run the controls and tests.”
+
+```sh
+cp fresh/runs/*.jsonl "$work/fresh/runs/"
+```
+
+To **generate new answers**, start with the empty runs directory from setup. Fetch these two revisions once. The inference command reads the cached weights and runs without network access to the model hub.
+
+```sh
+python3.12 -m venv "$work/mlx-env"
+"$work/mlx-env/bin/python" -m pip install mlx==0.32.5 mlx-lm==0.32.2 transformers==5.24.1
+export HF_HUB_CACHE="$work/model-cache"
+"$work/mlx-env/bin/hf" download mlx-community/Qwen3-4B-Instruct-2507-4bit --revision 50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b
+"$work/mlx-env/bin/hf" download mlx-community/gemma-3-4b-it-4bit --revision 93724907d4ed1745d2fe50baadf3b0b01a65abf2
+HF_HUB_OFFLINE=1 "$work/mlx-env/bin/python" fresh/run_models.py --output-dir "$work/fresh/runs"
+```
+
+**Run the controls and tests.** For each historical checkout, the graders add the upstream regression test, verify that the unedited source fails the target, and verify that the reference repair passes the selected suite. The fixed candidates execute with the test environment above. Applicable free-form edits execute in disposable, unprivileged containers with the network disabled and the source mounted read-only. Repeat the commands with a new work directory for a second independent run.
+
+```sh
+for id in 11163 11206; do
+  key="django__django-$id"
+  casefile="$work/fresh/cases/$key.json"
+  python3 fresh/oracle.py "$casefile" "$work/$id" "$work/test-env/bin/python" "$work/fresh/oracles/$key" || break
+  python3 fresh/grade_free.py "$casefile" "$work/$id" "$work/fresh/runs" "$work/fresh/free-oracles/$key" || break
+done
+python3 "$work/fresh/report.py"
+```
+
+Open `$work/index.html` and compare `$work/fresh/RESULTS.md` with the checked-in [table](fresh/RESULTS.md). Compare verdicts, patch text and individual test failures. Generation speed depends on the machine. The raw records preserve the per-model rendered-prompt hash, shared user-message hash, fixture hash and package versions.
+
+## Original one-model experiment
+
+Open [demo.html](demo.html) for the original single-model study. Django [#10880](https://github.com/django/django/pull/10880) concerns missing whitespace when rendering an aggregate with DISTINCT and CASE. Stock Qwen3-4B-Instruct-2507 (4-bit MLX) saw the pre-fix issue and a selection of excerpts. Each experiment used all eight ordered subsets of three retrieved passages and two fresh greedy calls per subset. In the first experiment:
+
+- A was the beginning of the aggregate implementation, B the expression documentation, and C the aggregation guide.
+- A alone produced a replacement whose old text did not match the source. B alone edited documentation and the new target test still failed.
+- A+B and A+B+C each produced the same applicable edit. Both passed the new bug test and broke the existing test for the exact SQL spelling of COUNT(*). The edit emitted COUNT( *). This is a regression against a real assertion; the experiment establishes no incorrect count returned to a user.
+- The unedited control failed only the new target. The upstream fix passed all 66 tests.
+
+A second experiment replaced C with D, the following 45 lines of the pre-fix implementation. This fixed location rule was chosen before running the second sweep. A+B and B+D each reproduced the regression; no subset generated a clean fix. A final check returned the failed test name, passing target name and previous edit to the model, with and without D. All four attempts repeated the same faulty replacement. See original/report.md, adjacent/report.md and feedback-evidence.jsonl.
+
+These are 36 generations on **one previously identified bug**: 16 original, 16 adjacent and 4 feedback. Subsets overlap. Repetitions assess replay stability. Evidence is conditional on this checkpoint, task, token cap, prompt format and passage order. Length changes with inclusion. The reports establish an interaction in this setup; they do not establish that those passages are inherently harmful, that removing them repairs the code, or that all other possible edits would fail. The model may have encountered the public issue during pretraining.
+
+### Reproduce the original experiment
+
+1. **Analyze the saved evidence** on any machine with Python 3.10 or later. No model or dependencies required. The captured replies and executable verdicts are plain JSONL.
+
+       python3 context_report.py fixture.json original/evidence.jsonl
+       python3 context_report.py followup_fixture.json adjacent/evidence.jsonl
+
+   To reduce the saved regression with the existing FailMin tool, see failmin_demo/README.md. This adapter reads evidence; it does not regenerate the edits.
+
+2. **Run the tests on the captured edits.** The audit directory must contain the pristine Django tree at src10880, the supplied 10880.json (upstream and test patches), and a compatible Python in test-env/bin/python. A fresh Mac/Linux setup from the kit root:
+
+       mkdir -p audit
+       git clone --quiet https://github.com/django/django.git audit/src10880
+       git -C audit/src10880 checkout --quiet --detach 838e432e3e5519c5383d12018e6c78f8ec7833c1
+       cp 10880.json audit/
+       python3.9 -m venv audit/test-env
+       audit/test-env/bin/python -m pip install 'pytz==2026.6' 'sqlparse==0.5.5' 'asgiref==3.11.1'
+       python3 grade_capture.py audit fixture.json captures.jsonl replay-original
+       python3 grade_capture.py audit followup_fixture.json followup_captures.jsonl replay-adjacent
+
+   Use an empty output directory name. The grader tests each applicable edit in a temporary copy. It supports this fixture's SQL spacing edits and two plain documentation files; other executable edits are marked unassessed. A changed target source or test patch fails the integrity check. The controls must yield the expected failure on the baseline and pass on the reference. Run this on trusted source checkouts only. Python 3.9.6 ran the historical Django tests on the development Mac; the above fresh-clone setup was not independently run on Linux.
+
+3. **Regenerate the model answers** on an Apple Silicon Mac with the snapshot revision and package versions in fixture.json. Model weights must already be in the Hugging Face cache. MLX only runs the pretrained local weights; the grader never passes the upstream fix to the model.
+
+       HF_HUB_OFFLINE=1 python capture.py fixture.json fresh.jsonl
+       HF_HUB_OFFLINE=1 python capture.py followup_fixture.json fresh-adjacent.jsonl
+       HF_HUB_OFFLINE=1 python feedback_check.py followup_fixture.json fresh.jsonl fresh-feedback.jsonl
+
+### Related work
+
+The contribution is an inspectable, executable case and evidence format. Retrieved-context minimization already exists. FailMin reproduces the same two-passage minimum using five cached lookups on this case. Recent work on stale code context used a static checker and explicitly described executable historical cases as future work; this Django case measures a different failure (passage interaction), with a real test oracle. [FailMin](https://github.com/xxPcy/failmin) · [When Retrieval Hurts Code Completion](https://arxiv.org/html/2605.14478v1) · [RepoShapley](https://aclanthology.org/2026.findings-acl.505/)
+
+For maintainers of coding assistants, the useful question is whether a change to their context selector alters tested behavior, including regressions beyond the targeted issue. A credible public next milestone is a second maintainer independently reproducing the result. A plausible paid service is a private audit of a team's own failed patches with the same workflow. Neither external adoption nor revenue has been measured.
+
+Django excerpts and patches retain their upstream license in DJANGO-LICENSE.txt. The issue and reference changes are from the public [Django pull request](https://github.com/django/django/pull/10880) and [SWE-bench Verified](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified). No private chat excerpts or model weights are included.

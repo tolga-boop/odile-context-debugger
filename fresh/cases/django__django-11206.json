@@ -1,0 +1,53 @@
+{
+  "case": "django__django-11206",
+  "repo": "django/django",
+  "base_commit": "571ab44e8a8936014c22e7eebe4948d9611fd7ce",
+  "source_path": "django/utils/numberformat.py",
+  "source_sha256": "c1a69c36faa5ccb972ff4cb9d2d2e1560f16006a285fa54a8719125a013daf20",
+  "url": "https://github.com/django/django/pull/11206",
+  "issue": "utils.numberformat.format renders small decimals in exponential notation.\nDescription\n\t\nWhen using utils.number_format with decimal_pos, extremely small numbers get displayed using exponential notation.\n>>> from django.utils.numberformat import format as nformat\n>>> nformat(Decimal('1e-199'), '.', decimal_pos=2)\n'0.00'\n>>> nformat(Decimal('1e-200'), '.', decimal_pos=2)\n'1.00e-200'\nThis is caused by a hardcoded cut-off point in the internal logic, but I would argue that when a decimal_pos argument is supplied and the number to be formatted is smaller in absolute size than what can be encoded using the provided number of decimal positions, the returned string should be 0.0000...000 instead.",
+  "old": "    if isinstance(number, Decimal):",
+  "choices": [
+    {
+      "id": "0",
+      "text": "Abstain; leave the source unchanged."
+    },
+    {
+      "id": "1",
+      "text": "    if isinstance(number, Decimal):\n        if decimal_pos is not None and abs(number) < 1:\n            number = Decimal(0)"
+    },
+    {
+      "id": "2",
+      "text": "    if isinstance(number, Decimal):\n        if decimal_pos is not None and number == 0:\n            number = Decimal(0)"
+    },
+    {
+      "id": "3",
+      "text": "    if isinstance(number, Decimal):\n\n        if decimal_pos is not None:\n            # If the provided number is too small to affect any of the visible\n            # decimal places, consider it equal to '0'.\n            cutoff = Decimal('0.' + '1'.rjust(decimal_pos, '0'))\n            if abs(number) < cutoff:\n                number = Decimal('0')\n"
+    }
+  ],
+  "reference": "3",
+  "test_patch": "diff --git a/tests/utils_tests/test_numberformat.py b/tests/utils_tests/test_numberformat.py\n--- a/tests/utils_tests/test_numberformat.py\n+++ b/tests/utils_tests/test_numberformat.py\n@@ -94,7 +94,7 @@ def test_decimal_numbers(self):\n             ('1e-10', 8, '0.00000000'),\n             ('1e-11', 8, '0.00000000'),\n             ('1' + ('0' * 300), 3, '1.000e+300'),\n-            ('0.{}1234'.format('0' * 299), 3, '1.234e-300'),\n+            ('0.{}1234'.format('0' * 299), 3, '0.000'),\n         ]\n         for value, decimal_pos, expected_value in tests:\n             with self.subTest(value=value):\n",
+  "patch": "diff --git a/django/utils/numberformat.py b/django/utils/numberformat.py\n--- a/django/utils/numberformat.py\n+++ b/django/utils/numberformat.py\n@@ -27,6 +27,14 @@ def format(number, decimal_sep, decimal_pos=None, grouping=0, thousand_sep='',\n     # sign\n     sign = ''\n     if isinstance(number, Decimal):\n+\n+        if decimal_pos is not None:\n+            # If the provided number is too small to affect any of the visible\n+            # decimal places, consider it equal to '0'.\n+            cutoff = Decimal('0.' + '1'.rjust(decimal_pos, '0'))\n+            if abs(number) < cutoff:\n+                number = Decimal('0')\n+\n         # Format values with more than 200 digits (an arbitrary cutoff) using\n         # scientific notation to avoid high memory usage in {:f}'.format().\n         _, digits, exponent = number.as_tuple()\n",
+  "suite": "utils_tests.test_numberformat",
+  "target": "utils_tests.test_numberformat.TestNumberFormat.test_decimal_numbers",
+  "chunks": [
+    {
+      "id": "A",
+      "path": "django/utils/numberformat.py",
+      "line": 21,
+      "body": "    use_grouping = (use_l10n or (use_l10n is None and settings.USE_L10N)) and settings.USE_THOUSAND_SEPARATOR\n    use_grouping = use_grouping or force_grouping\n    use_grouping = use_grouping and grouping != 0\n    # Make the common case fast\n    if isinstance(number, int) and not use_grouping and not decimal_pos:\n        return mark_safe(number)\n    # sign\n    sign = ''\n    if isinstance(number, Decimal):\n        # Format values with more than 200 digits (an arbitrary cutoff) using\n        # scientific notation to avoid high memory usage in {:f}'.format().\n        _, digits, exponent = number.as_tuple()\n        if abs(exponent) + len(digits) > 200:\n            number = '{:e}'.format(number)\n            coefficient, exponent = number.split('e')\n            # Format the coefficient.\n            coefficient = format(\n                coefficient, decimal_sep, decimal_pos, grouping,\n                thousand_sep, force_grouping, use_l10n,\n            )\n            return '{}e{}'.format(coefficient, exponent)\n        else:\n            str_number = '{:f}'.format(number)\n    else:\n        str_number = str(number)\n    if str_number[0] == '-':\n        sign = '-'\n        str_number = str_number[1:]\n    # decimal part\n    if '.' in str_number:\n        int_part, dec_part = str_number.split('.')\n        if decimal_pos is not None:"
+    },
+    {
+      "id": "B",
+      "path": "tests/utils_tests/test_numberformat.py",
+      "line": 78,
+      "body": "            nformat(Decimal('1e16'), '.', decimal_pos=2, thousand_sep=',', grouping=3, force_grouping=True),\n            '10,000,000,000,000,000.00'\n        )\n        self.assertEqual(nformat(Decimal('3.'), '.'), '3')\n        self.assertEqual(nformat(Decimal('3.0'), '.'), '3.0')\n        # Very large & small numbers.\n        tests = [\n            ('9e9999', None, '9e+9999'),\n            ('9e9999', 3, '9.000e+9999'),\n            ('9e201', None, '9e+201'),\n            ('9e200', None, '9e+200'),\n            ('1.2345e999', 2, '1.23e+999'),\n            ('9e-999', None, '9e-999'),\n            ('1e-7', 8, '0.00000010'),\n            ('1e-8', 8, '0.00000001'),\n            ('1e-9', 8, '0.00000000'),\n            ('1e-10', 8, '0.00000000'),\n            ('1e-11', 8, '0.00000000'),\n            ('1' + ('0' * 300), 3, '1.000e+300'),\n            ('0.{}1234'.format('0' * 299), 3, '1.234e-300'),\n        ]\n        for value, decimal_pos, expected_value in tests:\n            with self.subTest(value=value):"
+    },
+    {
+      "id": "C",
+      "path": "docs/ref/templates/builtins.txt",
+      "line": 1672,
+      "body": ".. templatefilter:: floatformat\n\n``floatformat``\n---------------\n\nWhen used without an argument, rounds a floating-point number to one decimal\nplace -- but only if there's a decimal part to be displayed. For example:\n\n============  ===========================  ========\n``value``     Template                     Output\n============  ===========================  ========\n``34.23234``  ``{{ value|floatformat }}``  ``34.2``\n``34.00000``  ``{{ value|floatformat }}``  ``34``\n``34.26000``  ``{{ value|floatformat }}``  ``34.3``\n============  ===========================  ========\n\nIf used with a numeric integer argument, ``floatformat`` rounds a number to\nthat many decimal places. For example:\n\n============  =============================  ==========\n``value``     Template                       Output\n============  =============================  ==========\n``34.23234``  ``{{ value|floatformat:3 }}``  ``34.232``\n``34.00000``  ``{{ value|floatformat:3 }}``  ``34.000``\n``34.26000``  ``{{ value|floatformat:3 }}``  ``34.260``\n============  =============================  ==========\n\nParticularly useful is passing 0 (zero) as the argument which will round the\nfloat to the nearest integer."
+    }
+  ]
+}

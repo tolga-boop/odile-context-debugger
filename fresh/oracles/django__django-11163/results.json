@@ -1,0 +1,81 @@
+{
+  "case": "django__django-11163",
+  "base_commit": "e6588aa4e793b7f56f4cadbfa155b581e0efc59a",
+  "target": "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+  "suite": "model_forms.tests.ModelOneToOneFieldTests",
+  "baseline_choice": "0",
+  "reference_choice": "1",
+  "python": "Python 3.9.6",
+  "outcomes": {
+    "0": {
+      "target_passed": false,
+      "failed_tests": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+      ],
+      "other_failed_tests": [],
+      "suite_total": 5,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-0.log",
+      "source_sha256": "0d4d398417274509aab863550eb2eefa663db84e5df3ea742540175c1c489832",
+      "regressions": [],
+      "preexisting_failures": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+      ]
+    },
+    "1": {
+      "target_passed": true,
+      "failed_tests": [],
+      "other_failed_tests": [],
+      "suite_total": 5,
+      "exit_code": 0,
+      "status": "clean",
+      "log": "choice-1.log",
+      "source_sha256": "7f2d56e343dc95b6c08413afe2c45db9ec196490b75908d61cc19a6dfe1dd4ed",
+      "regressions": [],
+      "preexisting_failures": []
+    },
+    "2": {
+      "target_passed": false,
+      "failed_tests": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "other_failed_tests": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "suite_total": 5,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-2.log",
+      "source_sha256": "4a397c56a403cdeb8791767fe59e9d646f8f5da5d93a9b27eaaa0fef33e42663",
+      "regressions": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "preexisting_failures": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+      ]
+    },
+    "3": {
+      "target_passed": false,
+      "failed_tests": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "other_failed_tests": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "suite_total": 5,
+      "exit_code": 1,
+      "status": "target_failed",
+      "log": "choice-3.log",
+      "source_sha256": "2a3dda7f224094f524b59ab182fbad3e7a3102e981a7947e37f3983b12029358",
+      "regressions": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+      ],
+      "preexisting_failures": [
+        "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+      ]
+    }
+  }
+}

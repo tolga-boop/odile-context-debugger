@@ -1,0 +1,484 @@
+{
+  "image": "sha256:0bb4e168c51c05a586f89a4fa10446e4b9c256e461de9015ab3b0b0e4b55eadf",
+  "case": "django__django-11163",
+  "baseline": {
+    "target_passed": false,
+    "failed_tests": [
+      "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+    ],
+    "other_failed_tests": [],
+    "suite_total": 5,
+    "exit_code": 1,
+    "log": "unedited.log"
+  },
+  "reference": {
+    "target_passed": true,
+    "failed_tests": [],
+    "other_failed_tests": [],
+    "suite_total": 5,
+    "exit_code": 0,
+    "log": "reference.log"
+  },
+  "rows": [
+    {
+      "ids": [],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "cda885dd6dbc77a8475d48989c5ec14facf9cf65e132dd49adf36754402d5bd9",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "d58647c11d44fe3098ee48ffd88c89c83bd82e48bad0ecd336a3efefee683591",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "no_change",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "B"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "9bfc266ae94e02398b4b0f053ce59136a9f026d79efcd4ad12c040b608ce8a52",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "8e24218abcffa37127c8f961e7f4bfb459af2f325f6ce2ed922cd466e5407ee8",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "ece583eec1b23dc55eb2d7045c6cd4bcff2a30ff8e057e46d3bd0bc9dedabbb7",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "688458efb0c9aab53933b1d7dad505ea8b126e643f6f931e7ca78c671b6326af",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "367320e016cc4f105bb0d8319ddecad9a03eb4f376e26caf5dc45187161f8feb.log"
+      }
+    },
+    {
+      "ids": [
+        "B",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "7ca3597669ffd69a1a2159574f4990141f59f44baa2a69314749dc4c97a39b6b",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "gemma",
+      "prompt_sha256": "5f0bbd770bf9cf235fb251d17cd0201bb2e075780333f9dd405dd00cafeffaae",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "367320e016cc4f105bb0d8319ddecad9a03eb4f376e26caf5dc45187161f8feb.log"
+      }
+    },
+    {
+      "ids": [],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "cda885dd6dbc77a8475d48989c5ec14facf9cf65e132dd49adf36754402d5bd9",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "d58647c11d44fe3098ee48ffd88c89c83bd82e48bad0ecd336a3efefee683591",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "no_change",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "B"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "9bfc266ae94e02398b4b0f053ce59136a9f026d79efcd4ad12c040b608ce8a52",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "8e24218abcffa37127c8f961e7f4bfb459af2f325f6ce2ed922cd466e5407ee8",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "ece583eec1b23dc55eb2d7045c6cd4bcff2a30ff8e057e46d3bd0bc9dedabbb7",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "688458efb0c9aab53933b1d7dad505ea8b126e643f6f931e7ca78c671b6326af",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "367320e016cc4f105bb0d8319ddecad9a03eb4f376e26caf5dc45187161f8feb.log"
+      }
+    },
+    {
+      "ids": [
+        "B",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "7ca3597669ffd69a1a2159574f4990141f59f44baa2a69314749dc4c97a39b6b",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "gemma",
+      "prompt_sha256": "5f0bbd770bf9cf235fb251d17cd0201bb2e075780333f9dd405dd00cafeffaae",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "367320e016cc4f105bb0d8319ddecad9a03eb4f376e26caf5dc45187161f8feb.log"
+      }
+    },
+    {
+      "ids": [],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "78f76fee4ff5b6fafe9997d6a1c2cc5ecc7a76d33c20b1fcefd1e3a26bde54bd",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "ed7e53ac045064233434ef6492380c49f3d3c52285df1cfafbdf2aa46a043b8d",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+          "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+        ],
+        "other_failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+        ],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "4e02bd3cfe522039998c6a397684d63d1246a14ea938f6d509c5b6432bcc4cdd.log"
+      }
+    },
+    {
+      "ids": [
+        "B"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "93b90e9336705cab47955fb029493c0fa992fc5567fd39955ba093a42fd90081",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "2ccbbcc0e93aca29f1abbb97435ee62ee4b3f178dfe85344293f9c63b11c21e1",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "4a5802a3df641690ec3c610b80e5d3e2ac2ba5dbda15325eaf93ff33036a500c",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "38f51baaf36010ace5e716fe0498e83c7af388b2623a0c870e05d204f6419458",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "d10107d668430fddaa9aa979109005acfe0746e253c1550033dee00dbda318df.log"
+      }
+    },
+    {
+      "ids": [
+        "B",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "674ce91f5a7556f7da501242f6796b660b07197ceef93c4c8e23d6a0a6510391",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B",
+        "C"
+      ],
+      "repeat": 1,
+      "model_key": "qwen",
+      "prompt_sha256": "8cb33418c749898898a508979bc66ebcae366bc9ef66405a27bb87d72e2ae473",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "d10107d668430fddaa9aa979109005acfe0746e253c1550033dee00dbda318df.log"
+      }
+    },
+    {
+      "ids": [],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "78f76fee4ff5b6fafe9997d6a1c2cc5ecc7a76d33c20b1fcefd1e3a26bde54bd",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "ed7e53ac045064233434ef6492380c49f3d3c52285df1cfafbdf2aa46a043b8d",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model",
+          "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+        ],
+        "other_failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_onetoonefield"
+        ],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "4e02bd3cfe522039998c6a397684d63d1246a14ea938f6d509c5b6432bcc4cdd.log"
+      }
+    },
+    {
+      "ids": [
+        "B"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "93b90e9336705cab47955fb029493c0fa992fc5567fd39955ba093a42fd90081",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "2ccbbcc0e93aca29f1abbb97435ee62ee4b3f178dfe85344293f9c63b11c21e1",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "4a5802a3df641690ec3c610b80e5d3e2ac2ba5dbda15325eaf93ff33036a500c",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "old_text_not_unique_or_absent",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "38f51baaf36010ace5e716fe0498e83c7af388b2623a0c870e05d204f6419458",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "d10107d668430fddaa9aa979109005acfe0746e253c1550033dee00dbda318df.log"
+      }
+    },
+    {
+      "ids": [
+        "B",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "674ce91f5a7556f7da501242f6796b660b07197ceef93c4c8e23d6a0a6510391",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "outside_source_or_missing_path",
+      "outcome": null
+    },
+    {
+      "ids": [
+        "A",
+        "B",
+        "C"
+      ],
+      "repeat": 2,
+      "model_key": "qwen",
+      "prompt_sha256": "8cb33418c749898898a508979bc66ebcae366bc9ef66405a27bb87d72e2ae473",
+      "fixture_sha256": "f055c2b67e0074af98b27dea074766f2c6cf096da4bce9fd21a9550c4798d44f",
+      "applicability": "applied",
+      "outcome": {
+        "target_passed": false,
+        "failed_tests": [
+          "model_forms.tests.ModelOneToOneFieldTests.test_modelform_subclassed_model"
+        ],
+        "other_failed_tests": [],
+        "suite_total": 5,
+        "exit_code": 1,
+        "log": "d10107d668430fddaa9aa979109005acfe0746e253c1550033dee00dbda318df.log"
+      }
+    }
+  ]
+}

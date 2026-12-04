@@ -1,0 +1,18 @@
+{
+  "unedited": {
+    "status": "target_failed",
+    "detail": "Executed Django's aggregation suite",
+    "failed_tests": [
+      "test_count_distinct_expression"
+    ],
+    "target_passed": false,
+    "suite_total": 66
+  },
+  "reference": {
+    "status": "clean",
+    "detail": "Executed Django's aggregation suite",
+    "failed_tests": [],
+    "target_passed": true,
+    "suite_total": 66
+  }
+}
