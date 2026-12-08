@@ -1256,3 +1256,27 @@ class QuotedLabelMeansThatLink(unittest.TestCase):
         self.assertEqual(propose(self.doc, q), self.doc.replace("](#release-channel) first", "](#release-channels) first"))
         unquoted = "The release channel link does not take me to the matching section."
         self.assertEqual(propose(self.doc, unquoted), propose(self.doc, q))
+
+
+class OpenBlockMidFile(unittest.TestCase):
+    """8 Dec 2026, fourth unseen set: a yaml example left open mid-file swallowed the rest of the guide, which was
+    Markdown-formatted prose (bold labels, inline code, links). The end-of-file rule read it as code and closed the block
+    at the end. Markdown structure after the opener now means the closing point is not at the end: no edit, and the open
+    block is reported first."""
+
+    q = "The guide's formatting breaks after the example: the text that follows shows up as code."
+
+    def test_markdown_after_the_open_block_stops_the_end_of_file_close(self):
+        from debugger_fix import suspect_lines
+
+        doc = ("# Settings\n\nTurn plugins off:\n\n```yaml\nplugins: []\n\n**default**: `['search']` (the built-in one).\n\n"
+               "## Themes\n\nSee [the theme guide](themes.md) for more.\n")
+        self.assertIsNone(propose(doc, self.q))
+        self.assertEqual(suspect_lines(doc, self.q)[0], 5)
+
+    def test_code_after_the_open_block_is_still_closed_at_the_end(self):
+        for lang, body in (("bash", "# install first\npip install client\n"), ("python", ">>> client.get('/b')\n<Response [200]>\n"),
+                           ("yaml", "# comment\nplugins: []\n")):
+            with self.subTest(lang):
+                doc = f"# Client\n\nRun:\n\n```{lang}\n{body}"
+                self.assertEqual(propose(doc, self.q), doc + "```\n")

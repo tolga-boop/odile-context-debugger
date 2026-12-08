@@ -276,6 +276,26 @@ def _prose_line(s):
     )
 
 
+_HASH_COMMENTS = {"sh", "bash", "shell", "zsh", "console", "python", "py", "python3", "pycon", "yaml", "yml", "toml",
+                  "ruby", "rb", "perl", "r", "make", "makefile", "dockerfile", "ini", "conf", "cfg", "text", "txt",
+                  "ps1", "powershell"}
+
+
+def _markdown_line(s, lang):
+    """Markdown structure that code in a block of this language would not contain (8 Dec 2026: a yaml example left open
+    mid-file swallowed bold labels, inline code and links, which read as no prose to _prose_line)."""
+    t = s.rstrip("\r\n")
+    if re.match(r"#{1,6}\s+\S", t) and lang.lower() not in _HASH_COMMENTS:
+        return True
+    return bool(
+        re.match(r"\*\*[^*\s][^*]*\*\*", t)
+        or re.match(r"\s*[-*+]\s+(?:\[[^\]]+\]\(|\*\*)", t)
+        or re.search(r"\[[^\]]*[A-Za-z][^\]]*\]\((?:https?://|#|\.{0,2}/|[\w./-]+\.md\b)", t)
+        or re.match(r">(?!>>)\s", t)
+        or re.match(r"!!! \w", t)
+    )
+
+
 def _unclosed_fence(lines, start, issue):
     """Close the last code block when it is left open at the end of the document (8 Dec 2026, a quickstart).
 
@@ -284,7 +304,7 @@ def _unclosed_fence(lines, start, issue):
     if not _FENCE_ISSUE.search(issue) or not (found := _open_fence(lines, start)):
         return None
     i, marker, info = found
-    if not info or any(_prose_line(s) for s in lines[i + 1 :]):
+    if not info or any(_prose_line(s) or _markdown_line(s, info) for s in lines[i + 1 :]):
         return None
     last = max((k for k in range(i + 1, len(lines)) if lines[k].strip()), default=i)
     if last == i:
