@@ -89,6 +89,27 @@ def capture(model_key, model, tokenizer, fixture_file, mode, outdir):
     print(path.name, flush=True)
 
 
+def load_cached(model_key):
+    hub = Path(os.environ.get('HF_HUB_CACHE', Path.home()/'.cache/huggingface/hub'))
+    base, rev = MODELS[model_key]
+    snapshot = hub / ('models--' + base.replace('/', '--')) / 'snapshots' / rev
+    if not snapshot.is_dir():
+        raise FileNotFoundError(f'Local cached snapshot required: {base}@{rev}')
+    return load(str(snapshot))
+
+
+def cached_writer(model_key):
+    model, tokenizer = load_cached(model_key)
+
+    def ask(question, limit):
+        prompt = tokenizer.apply_chat_template([dict(role='user', content=question)],
+                                               tokenize=False, add_generation_prompt=True)
+        mx.clear_cache()
+        return generate(model, tokenizer, prompt=prompt, max_tokens=limit,
+                        sampler=make_sampler(temp=0), verbose=False)
+    return ask
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cases', type=Path, nargs='+', help='Defaults to cases/*.json alongside this script')
@@ -100,13 +121,11 @@ def main():
     if not files:
         parser.error('No case fixtures supplied')
     args.output_dir.mkdir(exist_ok=True, parents=True)
-    hub = Path(os.environ.get('HF_HUB_CACHE', Path.home()/'.cache/huggingface/hub'))
     for model_key in args.models:
-        base, rev = MODELS[model_key]
-        snapshot = hub / ('models--' + base.replace('/', '--')) / 'snapshots' / rev
-        if not snapshot.is_dir():
-            parser.error(f'Local cached snapshot required: {base}@{rev}')
-        model, tok = load(str(snapshot))
+        try:
+            model, tok = load_cached(model_key)
+        except FileNotFoundError as exc:
+            parser.error(str(exc))
         warm = tok.apply_chat_template([dict(role='user', content='Reply OK.')],
                                        tokenize=False, add_generation_prompt=True)
         generate(model, tok, prompt=warm, max_tokens=4, sampler=make_sampler(temp=0))

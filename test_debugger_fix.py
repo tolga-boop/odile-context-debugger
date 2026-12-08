@@ -447,3 +447,229 @@ class Navigation(unittest.TestCase):
             self.assertEqual(propose(doc, q), "# Morning\n" + block + "## Afternoon\n")
             self.assertIsNone(propose(block + "## Changes\n" + block, q))
             self.assertIsNone(propose("```\n" + doc + "```\n", q))
+
+
+class DocumentEvidence(unittest.TestCase):
+    def test_repeated_prose_must_conflict_with_one_matching_example(self):
+        text = (
+            "## Starting\nTo start a job, use `start!`.\n\n```ruby\nstart! id\n```\n"
+            "## Stopping\nTo start a job, use `start!`.\n\n```ruby\nstop! id\n```\n"
+        )
+        q = "The copied instruction under Stopping contradicts its example."
+        fixed = text[: text.index("## Stopping")] + text[
+            text.index("## Stopping") :
+        ].replace("start", "stop")
+        self.assertEqual(propose(text, q), fixed)
+        self.assertIsNone(propose(fixed, q))
+        for wrong in [
+            text.replace("stop!", "archive!"),
+            text.replace("start! id", "fail! id"),
+            text.replace("stop! id", "stop! id\nclear! all"),
+            text.replace("## Stopping", "## Other"),
+            text[:-4],
+            text.replace("To start", "Never start"),
+        ]:
+            self.assertIsNone(propose(wrong, q))
+
+    def test_both_orderings_must_pick_same_existing_heading(self):
+        from debugger_fix import assisted
+
+        doc = (
+            "[Returns](#returns)\n## Getting started\n## Refunds\n## Contact\n## Fees\n"
+        )
+        q = "The Returns link doesn't go to the right section."
+
+        def choose(prompt, limit):
+            import json
+
+            choices = json.loads(prompt.splitlines()[-1])["headings"]
+            self.assertIn("Refunds", choices)
+            return "Refunds"
+
+        self.assertEqual(assisted(doc, q, choose), doc.replace("#returns", "#refunds"))
+        for answer in (
+            "1",
+            "0",
+            "99",
+            "2 and 3",
+            "I chose refunds",
+            "https://example.test",
+        ):
+            self.assertIsNone(assisted(doc, q, lambda *_, answer=answer: answer))
+        picks = iter(["Refunds", "Fees"])
+        self.assertIsNone(assisted(doc, q, lambda *_: next(picks)))
+        result = diagnose(doc, q, lambda s: {"link": "(#refunds)" in s}, ask=choose)
+        self.assertEqual((result["status"], result["lines"]), ("repaired", [1]))
+        self.assertEqual(
+            [r["tests"]["link"] for r in result["runs"]],
+            [False, False, True, False, True],
+        )
+        self.assertIsNone(assisted(doc, "Do not change the Returns link.", choose))
+        self.assertIsNone(assisted(doc + "## Refunds\n", q, choose))
+
+    def test_candidate_cannot_delete_a_failed_test_or_forge_success(self):
+        doc = "See [Help](#help).\n## Assistance\n## Account\n"
+        q = "The Help link is broken."
+
+        def ask(prompt, limit):
+            return "Assistance"
+
+        result = diagnose(
+            doc,
+            q,
+            lambda s: {"jump": False, "other": True} if s == doc else {"other": True},
+            ask=ask,
+        )
+        self.assertEqual(result["status"], "inconclusive")
+
+
+class OfflinePreview(unittest.TestCase):
+    def test_local_model_optional_for_deterministic_fix(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "sample.md"
+            doc.write_bytes(b"Try --first.\r\n")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).with_name("debugger_fix.py")),
+                    str(doc),
+                    "Replace --first with --last",
+                    "--local-model",
+                    "qwen",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("+Try --last.", result.stdout)
+            self.assertEqual(doc.read_bytes(), b"Try --first.\r\n")
+
+
+class EvidenceInExamples(unittest.TestCase):
+    def test_invalid_python_comment_preserves_division_strings_and_layout(self):
+        doc = '~~~python\r\nratio = 42 // 5\r\nurl = "a // b"\r\nitems = {\r\n    "ratio": ratio,  // rounded down to whole units\r\n}\r\n~~~\r\n'
+        q = "This Python example gives a syntax error."
+        fixed = doc.replace("// rounded", "# rounded")
+        self.assertEqual(propose(doc, q), fixed)
+        import ast
+
+        def check(s):
+            try:
+                ast.parse("".join(s.splitlines(True)[1:-1]))
+                return {"syntax": True}
+            except SyntaxError:
+                return {"syntax": False}
+
+        report = diagnose(doc, q, check)
+        self.assertEqual(report["lines"], [5])
+        self.assertEqual(
+            [run["tests"]["syntax"] for run in report["runs"]],
+            [False, False, True, False, True],
+        )
+        for text in (
+            fixed,
+            doc + doc,
+            doc[:-5],
+            doc.replace("python", "js"),
+            "<!--\n" + doc + "-->\n",
+            "```py\nn = 10 // 2 +\n```\n",
+            '```py\nn = "x // valid text" +\n```\n',
+            "```py\nn = 3 // left and right\n```\n",
+            "```py\nx = 5 // numerator +\n```\n",
+        ):
+            self.assertIsNone(propose(text, q))
+        self.assertIsNone(propose(doc, "Don't change the Python syntax error."))
+        self.assertIsNone(propose(doc, "Review this example."))
+
+    def test_flag_only_commands_in_named_section_without_guessing_paths(self):
+        from debugger_fix import suspect_lines
+
+        doc = (
+            "## Other\n```sh\nrun ./sample/\n```\n## Compare output\n"
+            "```bash\n# run ./ignored/\nrun ./missing/ -o out\ncat ./missing/file\n```\n"
+        )
+        q = "The command paths under Compare output are missing."
+        self.assertIsNone(propose(doc, q))
+        self.assertEqual(suspect_lines(doc, q), [8, 9])
+        self.assertEqual(suspect_lines(doc, q, 1), [8])
+        self.assertEqual(ranked_lines(doc, q), [])
+        self.assertIsNone(propose(doc, "Replace `./missing/` with `./sample/`"))
+
+    def test_suppressed_rule_requires_unique_evidence_for_the_named_row(self):
+        from debugger_fix import suspect_lines
+
+        guide = (
+            "| Condition | Rules that fire | Rules suppressed |\n|---|---|---|\n"
+            "| No address + parcel | AB2 | AB1, AB4 (no match) |\n\n"
+            "| Case | Expected findings | Purpose |\n|---|---|---|\n"
+            "| `parcel_case/` | AB1, AB2 | Missing address + parcel |\n"
+        )
+        q = "Expected findings for parcel_case in the table contradict the rules above."
+        self.assertEqual(propose(guide, q), guide.replace("AB1, AB2", "AB2     "))
+        self.assertEqual(suspect_lines(guide, q), [7])
+        for s in (
+            guide + guide,
+            guide.replace("No address", "No balance"),
+            guide.replace("AB1, AB2", "AB1, AB2, AB3"),
+            guide.replace("suppressed", "required"),
+            guide.replace("No address + parcel", "No address + tracking"),
+            guide.replace("No address", "Address"),
+            guide.replace("AB1, AB4", "AB3, AB4"),
+        ):
+            self.assertIsNone(propose(s, q))
+        self.assertIsNone(
+            propose(guide, "Something in the table contradicts the rules.")
+        )
+        self.assertEqual(
+            suspect_lines(guide.replace("suppressed", "required"), q)[0], 7
+        )
+
+    def test_trace_missing_table_entry_without_inventing_the_other_cells(self):
+        from debugger_fix import assisted, suspect_lines
+
+        doc = (
+            "| Region (`ZONE`) | Price |\n|---|---|\n| `west` | Free |\n| `east` | Paid |\n\n"
+            "| `ZONE` | Available region list with `east`, `north` and `west`. |\n"
+            "Keep east active.\n"
+        )
+        issue = "The region list has a missing entry in the region table."
+        self.assertEqual(suspect_lines(doc, issue), [1, 6])
+        self.assertIsNone(
+            assisted(doc, issue, lambda *_: self.fail("No prose fallback"))
+        )
+        self.assertNotIn(1, suspect_lines(doc.replace("`north`", "`east`"), issue))
+        self.assertNotIn(
+            1, suspect_lines(doc.replace("`north`", "`north`, `south`"), issue)
+        )
+
+    def test_incomplete_evidence_cannot_fall_back_to_editing_unrelated_prose(self):
+        from debugger_fix import assisted
+
+        doc = "The example has a syntax problem.\n```python\nn = value  // limit if\n```\n"
+        for issue in (
+            "Python syntax error",
+            "These command paths are missing.",
+            "The table contradicts the rules.",
+        ):
+            self.assertIsNone(
+                assisted(doc, issue, lambda *_: self.fail("Unsupported evidence"))
+            )
+
+    def test_no_unrelated_prose_suppression_or_interference_with_navigation(self):
+        doc = "The Python syntax error.\n```py\nbroken (\n```\n"
+        r = diagnose(
+            doc, "Python syntax error", lambda text: {"invalid": "syntax" not in text}
+        )
+        self.assertEqual(r["status"], "unresolved")
+        self.assertEqual(len(r["runs"]), 2)
+        doc = "| [Python](#older) |\n## Python\n"
+        self.assertEqual(
+            propose(doc, "The Python link in the table is missing."),
+            doc.replace("#older", "#python"),
+        )

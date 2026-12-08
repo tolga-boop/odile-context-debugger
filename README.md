@@ -8,6 +8,16 @@ Select **Replay a failure** to compare four recorded results for the same model 
 
 Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. This local tool only reads the document. It previews a diff or identifies suspect lines. It can trace broken links in tables and flag conflicting copies of a section for review. It only suggests removing a repeated section if its contents match. It does not install anything, write to the guide, run project commands or download a model.
 
+For a Python syntax error, the debugger can preview a single mistaken `//` comment marker when the original example fails to parse and the corrected example parses. It never runs the example. It also checks for instructions that contradict an adjacent command and for expected findings that a rule table explicitly suppresses. When the report names a section with missing command paths, the debugger can point to those commands. For an incomplete options table, it can point to the table and the separate list of choices. Review these hints against the project before editing.
+
+On Apple Silicon with the MLX packages and cached snapshots specified below, you can opt into local assistance for an unresolved link.
+
+```sh
+python3 debugger_fix.py guide.md "The dependencies link points to a missing section." --local-model qwen
+```
+
+Choose `qwen` or `gemma`. For a link with an unfamiliar label, the model has to copy the same existing heading twice with the choices in different orders. Disagreement leaves the link alone. The model loads only when needed and a missing cached snapshot causes an error. A consistent choice can still be wrong.
+
 For a reproducible diagnosis, pass a trusted check to `diagnose` in [debugger_fix.py](debugger_fix.py). For example, the following check verifies an instruction and preserves a working control.
 
 ```python
@@ -32,7 +42,7 @@ Use disposable copies. The callback must evaluate each supplied string afresh an
 - **Isolated** means suppressing one line changed the result. The correct replacement may still be unknown.
 - **Unresolved** means no candidate passed. **Inconclusive** means the check failed or gave inconsistent evidence. An **already passing** guide needs no intervention for these checks.
 
-The editor recognizes explicit substitutions and a limited set of Markdown defects. It cannot infer missing product facts. Its line ranking is a search aid. The optional `assisted` function sends excerpts to the callback you provide, so use a trusted local writer for private text. The viewer below replays a separate, fixed experiment.
+The editor recognizes explicit substitutions and a limited set of Markdown defects. It cannot infer missing product facts. Its line ranking is a search aid. The optional `assisted` function and `diagnose(..., ask=writer)` pass excerpts to your callback as `writer(question, max_tokens)`. Use a trusted local writer for private text. The viewer below replays a separate, fixed experiment.
 
 ## Two results you can replay
 
