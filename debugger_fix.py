@@ -897,9 +897,12 @@ def _sample_path_evidence(lines, indices, blocks, issue, manifest):
     for m, i in ((one, single), (many, batch)):
         if mod := re.search(r"(?:^|\s)-m +([\w.]+)", m[1]):
             base = mod[1].replace(".", "/")
-            present = base + ".py" in files or any(f.startswith(base + "/") for f in files)
-            p = base + ".py" if base + ".py" in files or not present else base + "/"
-            check(p, i, f"module {mod[1]} that the command runs", present)
+            # The package may sit under src/ or in a monorepo folder: pkg/mod.py, src/pkg/mod.py, pkg/mod/.
+            hits = sorted(
+                (f for f in files if ("/" + f).endswith("/" + base + ".py") or "/" + base + "/" in "/" + f),
+                key=lambda f: (len(f), f),
+            )
+            check(hits[0] if hits else base + ".py", i, f"module {mod[1]} that the command runs", bool(hits))
     others = [r for r in facts if r["path"] != member[2:]]
     if gaps:
         n = len(gaps)

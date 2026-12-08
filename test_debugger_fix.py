@@ -868,6 +868,22 @@ class IncompleteReferences(unittest.TestCase):
                 self.assertEqual(diagnose(self.guide, self.issue, lambda s: {"ok": s == self.fixed},
                                           reference=ref)["status"], "unresolved")
 
+    def test_module_under_src_or_as_a_package_counts(self):
+        from debugger_fix import explain
+
+        for moved, shown in (
+            ("src/tools/batch_run.py", "src/tools/batch_run.py"),
+            ("packages/cli/src/tools/batch_run.py", "packages/cli/src/tools/batch_run.py"),
+            ("tools/batch_run/__main__.py", "tools/batch_run/__main__.py"),
+        ):
+            with self.subTest(moved):
+                ref = self.full.replace("tools/batch_run.py", moved)
+                r = explain(self.guide, self.issue, reference=ref)
+                self.assertEqual((r["status"], r["edit"]), ("suggested", self.fixed))
+                self.assertIn(shown, self.paths(r["facts"]))
+        ref = self.full.replace("tools/batch_run.py", "tools/batch_runner.py")
+        self.assertEqual(self.paths(explain(self.guide, self.issue, reference=ref)["gaps"]), {"tools/batch_run.py"})
+
     def test_contradicting_and_unrelated_lists_give_no_edit(self):
         from debugger_fix import explain
 
