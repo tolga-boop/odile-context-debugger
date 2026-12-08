@@ -884,6 +884,23 @@ class IncompleteReferences(unittest.TestCase):
         ref = self.full.replace("tools/batch_run.py", "tools/batch_runner.py")
         self.assertEqual(self.paths(explain(self.guide, self.issue, reference=ref)["gaps"]), {"tools/batch_run.py"})
 
+    def test_python_module_requires_an_entry_point_not_just_a_package_file(self):
+        from debugger_fix import explain
+
+        module = "tools/batch_run"
+        for suffix in ("README.md", "__init__.py", "helper.py", "sub/__main__.py", "__main__.py.bak"):
+            with self.subTest(suffix):
+                ref = self.full.replace(module + ".py", f"src/{module}/{suffix}")
+                result = explain(self.guide, self.issue, reference=ref)
+                self.assertEqual(result["status"], "review")
+                self.assertEqual(self.paths(result["gaps"]), {module + ".py"})
+                self.assertIsNone(propose(self.guide, self.issue, reference=ref))
+        entry = f"src/{module}/__main__.py"
+        ref = self.full.replace(module + ".py", f"src/{module}/x.py\n{entry}")
+        result = explain(self.guide, self.issue, reference=ref)
+        self.assertEqual((result["status"], result["edit"]), ("suggested", self.fixed))
+        self.assertIn(entry, self.paths(result["facts"]))
+
     def test_contradicting_and_unrelated_lists_give_no_edit(self):
         from debugger_fix import explain
 

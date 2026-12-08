@@ -897,9 +897,10 @@ def _sample_path_evidence(lines, indices, blocks, issue, manifest):
     for m, i in ((one, single), (many, batch)):
         if mod := re.search(r"(?:^|\s)-m +([\w.]+)", m[1]):
             base = mod[1].replace(".", "/")
-            # The package may sit under src/ or in a monorepo folder: pkg/mod.py, src/pkg/mod.py, pkg/mod/.
+            # A package needs its own __main__.py for python -m. Allow src/ and monorepo prefixes.
+            entries = (f"/{base}.py", f"/{base}/__main__.py")
             hits = sorted(
-                (f for f in files if ("/" + f).endswith("/" + base + ".py") or "/" + base + "/" in "/" + f),
+                (f for f in files if ("/" + f).endswith(entries)),
                 key=lambda f: (len(f), f),
             )
             check(hits[0] if hits else base + ".py", i, f"module {mod[1]} that the command runs", bool(hits))
