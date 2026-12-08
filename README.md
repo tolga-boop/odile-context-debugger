@@ -12,7 +12,7 @@ For a Python syntax error, the debugger can preview a single mistaken `//` comme
 
 For two narrow checks you can give the debugger one extra local reference from the same revision as the guide. It reads this file as text. It never imports the provider, runs the examples or passes the reference to the model.
 
-- **Missing input directories.** Supply a complete list of tracked paths relative to the project root, one per line. The guide must show a single command and a batch command in the named section, the same batch command using an example folder elsewhere, and numbered output naming the first sample. The suggested sample must exist in the list. A partial list can make a working path look missing.
+- **Missing input directories.** Supply the complete list of tracked paths relative to the project root, one per line (`git ls-files`). The guide must show a single command and a batch command in the named section, the same batch command using an example folder elsewhere, and numbered output naming the first sample. The suggested sample must exist in the list. A list can show that a path exists, but it shows that one is missing only if it is complete. So the list must also contain every other path the guide relies on: each sample its numbered output names, each file it copies with `cp`, and the module the commands run with `python -m`. If one of them is absent, or nothing besides the sample can be checked, the preview prints "Needs review" with the absent paths and the possible edit, and suggests nothing. A list that names the old path gives no edit.
 - **Missing CLI provider.** Supply the Python module for that provider. This check supports tables with two matching CLI rows and an option list with exactly one extra entry. It looks for agreeing details about the local binary, login, default model and override in the source and documentation. Unsupported layouts stay unresolved.
 
 ```sh
@@ -20,7 +20,7 @@ python3 debugger_fix.py guide.md "The command input paths under Compare output a
 python3 debugger_fix.py guide.md "Fill the missing CLI row in the provider table." --reference provider.py
 ```
 
-In Python pass the content as the optional `reference=` keyword to `propose`, `suspect_lines`, `assisted` or `diagnose`. The preview cannot verify that the reference is complete or came from the same revision. For an inserted row, the reported line number points to its location in the proposed document.
+In Python pass the content as the optional `reference=` keyword to `propose`, `suspect_lines`, `assisted`, `diagnose` or `explain`. `explain` returns the status (`suggested`, `review` or `none`), the edit, the reason, and the guide lines, reference facts and gaps behind it; so far only the missing-input check reports its evidence. The preview cannot verify that the reference is complete or came from the same revision; it checks only that the list agrees with the guide. For an inserted row, the reported line number points to its location in the proposed document.
 
 On Apple Silicon with the MLX packages and cached snapshots specified below, you can opt into local assistance for an unresolved link.
 

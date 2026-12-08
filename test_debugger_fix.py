@@ -796,3 +796,149 @@ class ReferenceChecks(unittest.TestCase):
                 doc, "Do not change the missing CLI provider table row.", reference=ref
             )
         )
+
+
+class IncompleteReferences(unittest.TestCase):
+    """8 Dec 2026: a one-line file list gave the same sample-path edit as the full 250-file list.
+
+    A list shows that a path exists. It shows that a path is missing only when it is complete, and a
+    plain list cannot prove that. The suggestion now needs the list to hold every other path the
+    guide relies on; a partial list gets the candidate back for review, with the gaps named.
+    """
+
+    guide = (
+        "# Batch tool\n"
+        "## Setup\n```bash\npython3 -m venv .venv\nsource .venv/bin/activate\n"
+        "cp config/.env.example .env\n```\n"
+        "## Usage\n```bash\npython -m tools.batch_run ./missing/ --quick\n```\n"
+        "## Bundled examples\n```bash\npython -m tools.batch_run ./samples/ -v\n```\n"
+        "```\n3 examples in ./samples/\n[1/3] alpha\n[2/3] beta\n[3/3] gamma\n```\n"
+        "## Compare output\n```bash\nsingle ./missing/item/ -f json -o one.json\n"
+        "python -m tools.batch_run ./missing/ -o many.json\n```\n"
+    )
+    issue = "The command input paths under Compare output are missing. Use the built-in samples."
+    full = (
+        "README.md\nconfig/.env.example\ntools/__init__.py\ntools/batch_run.py\n"
+        "samples/alpha/demo.md\nsamples/beta/demo.md\nsamples/gamma/demo.md\n"
+    )
+    fixed = guide.replace("single ./missing/item/", "single ./samples/alpha/").replace(
+        "batch_run ./missing/ -o", "batch_run ./samples/ -o"
+    )
+
+    @staticmethod
+    def paths(rows):
+        return {row["path"] for row in rows}
+
+    def test_complete_list_keeps_the_repair_and_names_its_evidence(self):
+        from debugger_fix import explain
+
+        self.assertEqual(propose(self.guide, self.issue, reference=self.full), self.fixed)
+        self.assertIn("batch_run ./missing/ --quick", self.fixed, "a working use elsewhere stays")
+        r = explain(self.guide, self.issue, reference=self.full)
+        self.assertEqual(r["status"], "suggested")
+        self.assertEqual(r["edit"], self.fixed)
+        self.assertEqual([g["line"] for g in r["guide"]], [24, 25, 14, 18])
+        self.assertEqual(
+            self.paths(r["facts"]),
+            {"samples/alpha/", "samples/beta/", "samples/gamma/", "config/.env.example", "tools/batch_run.py"},
+        )
+        self.assertEqual(r["gaps"], [])
+
+    def test_partial_lists_go_to_review_with_the_missing_paths_named(self):
+        from debugger_fix import explain, suspect_lines
+
+        cases = {
+            "one line": ("samples/alpha/demo.md\n",
+                         {"samples/beta/", "samples/gamma/", "config/.env.example", "tools/batch_run.py"}),
+            "samples only": ("samples/alpha/demo.md\nsamples/beta/demo.md\nsamples/gamma/demo.md\n",
+                             {"config/.env.example", "tools/batch_run.py"}),
+            "one sample short": (self.full.replace("samples/gamma/demo.md\n", ""), {"samples/gamma/"}),
+            "no template": (self.full.replace("config/.env.example\n", ""), {"config/.env.example"}),
+            "no tool": (self.full.replace("tools/batch_run.py\n", ""), {"tools/batch_run.py"}),
+        }
+        for label, (ref, gaps) in cases.items():
+            with self.subTest(label):
+                self.assertIsNone(propose(self.guide, self.issue, reference=ref))
+                r = explain(self.guide, self.issue, reference=ref)
+                self.assertEqual(r["status"], "review")
+                self.assertEqual(r["edit"], self.fixed, "the candidate is shown, not suggested")
+                self.assertEqual(self.paths(r["gaps"]), gaps)
+                self.assertIn("./missing/", r["reason"])
+                self.assertEqual(suspect_lines(self.guide, self.issue, reference=ref), [24, 25])
+                self.assertEqual(diagnose(self.guide, self.issue, lambda s: {"ok": s == self.fixed},
+                                          reference=ref)["status"], "unresolved")
+
+    def test_contradicting_and_unrelated_lists_give_no_edit(self):
+        from debugger_fix import explain
+
+        r = explain(self.guide, self.issue, reference=self.full + "missing/item/data.md\n")
+        self.assertEqual((r["status"], r["edit"]), ("none", None))
+        self.assertIn("missing/item/data.md", r["reason"])
+        r = explain(self.guide, self.issue, reference="src/app.py\ndocs/index.md\n")
+        self.assertEqual((r["status"], r["edit"]), ("none", None))
+        r = explain(self.guide, self.issue)
+        self.assertEqual((r["status"], r["edit"]), ("none", None))
+
+    def test_other_names_and_a_nested_sample_root(self):
+        from debugger_fix import explain
+
+        guide = (
+            "# Scanner\n## Run on the examples\n```shell\nuv run scanner check ./data/examples/\n```\n"
+            "```console\nchecked ./data/examples\n[1/2] basic\n[2/2] advanced\n```\n"
+            "## Quick comparison\n```shell\nuv run scanner one ./inputs/basic/ --json\n"
+            "uv run scanner check ./inputs/ --json\n```\n"
+        )
+        issue = "Both commands under Quick comparison use missing input paths. Use the built-in examples."
+        full = "pyproject.toml\ndata/examples/basic/input.json\ndata/examples/advanced/input.json\n"
+        fixed = guide.replace("one ./inputs/basic/", "one ./data/examples/basic/").replace(
+            "check ./inputs/ --json", "check ./data/examples/ --json"
+        )
+        self.assertEqual(propose(guide, issue, reference=full), fixed)
+        self.assertEqual(explain(guide, issue, reference=full)["status"], "suggested")
+        part = "data/examples/basic/input.json\n"
+        self.assertIsNone(propose(guide, issue, reference=part))
+        r = explain(guide, issue, reference=part)
+        self.assertEqual((r["status"], self.paths(r["gaps"])), ("review", {"data/examples/advanced/"}))
+        nested = guide.replace("[2/2] advanced", "[2/2] advanced/deep_case")
+        deep = full.replace("advanced/input.json", "advanced/deep_case/input.json")
+        self.assertEqual(explain(nested, issue, reference=deep)["status"], "suggested")
+        r = explain(nested, issue, reference=full)
+        self.assertEqual(self.paths(r["gaps"]), {"data/examples/advanced/deep_case/"})
+        first_nested = guide.replace("[1/2] basic", "[1/2] basic/one")
+        self.assertIsNone(propose(first_nested, issue, reference=full + "data/examples/basic/one/x\n"))
+
+    def test_a_list_that_nothing_else_can_corroborate_is_review_only(self):
+        from debugger_fix import explain
+
+        guide = self.guide.replace("[2/3] beta\n[3/3] gamma\n", "").replace(
+            "cp config/.env.example .env\n", "").replace("python -m tools.batch_run", "batch")
+        full = "samples/alpha/demo.md\n"
+        self.assertIsNone(propose(guide, self.issue, reference=full))
+        r = explain(guide, self.issue, reference=full)
+        self.assertEqual((r["status"], r["gaps"]), ("review", []))
+        self.assertIn("nothing else", r["reason"])
+
+    def test_preview_prints_the_evidence_and_never_writes(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, ref = Path(tmp) / "guide.md", Path(tmp) / "files.txt"
+            doc.write_text(self.guide)
+            run = lambda: subprocess.run(  # noqa: E731
+                [sys.executable, "-B", str(Path(__file__).with_name("debugger_fix.py")),
+                 str(doc), self.issue, "--reference", str(ref)],
+                capture_output=True, text=True, check=True).stdout
+            ref.write_text(self.full)
+            out = run()
+            self.assertTrue(out.startswith("Unverified suggestion. No files changed."))
+            self.assertIn("config/.env.example", out)
+            self.assertIn("+single ./samples/alpha/ -f json -o one.json", out)
+            ref.write_text("samples/alpha/demo.md\n")
+            out = run()
+            self.assertTrue(out.startswith("Needs review. No files changed."))
+            self.assertIn("missing from the reference: samples/beta/", out)
+            self.assertIn("+single ./samples/alpha/ -f json -o one.json", out)
+            self.assertEqual(doc.read_text(), self.guide)

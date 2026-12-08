@@ -768,8 +768,27 @@ def _command_lines(lines, indices, blocks, issue):
     ]
 
 
-def _sample_paths(lines, indices, blocks, issue, manifest):
-    """Pair a single-item command with a batch command and a tracked example."""
+_SHELL = ("sh", "bash", "zsh", "shell")
+
+
+def _row(lines, i, role, path=None):
+    row = {"line": i + 1, "role": role}
+    if path is None:
+        row["text"] = lines[i].strip()
+    else:
+        row["path"] = path
+    return row
+
+
+def _sample_path_evidence(lines, indices, blocks, issue, manifest):
+    """Pair a single-item command with a batch command and a tracked example, and say why.
+
+    A file list shows that a path exists. It shows that the old path is missing only if it is
+    complete, and a plain list cannot prove that. So the list must also hold every other path the
+    guide relies on (the samples its numbered output names, the files it copies, the module the
+    commands run), and at least one of them besides the suggested sample. Otherwise the candidate
+    goes back for review. None means the check does not apply. Reads text only.
+    """
     ids = _command_lines(lines, indices, blocks, issue)
     if len(ids) != 2 or not re.search(
         r"\b(samples?|fixtures?|built-in)\b", issue, re.IGNORECASE
@@ -788,33 +807,130 @@ def _sample_paths(lines, indices, blocks, issue, manifest):
     files = {f.removeprefix("./") for f in manifest.splitlines()}
     if any(".." in f.split("/") or f.startswith("/") for f in files):
         return None
-    if any(f.startswith(many[2][2:]) for f in files):
-        return None
-    roots = {
-        m[2]
-        for a, b, lang in blocks
-        if lang in ("sh", "bash", "zsh", "shell")
-        for s in lines[a:b]
-        if (m := cmd.fullmatch(s)) and m[1] == many[1] and m[2] != many[2]
-    }
-    choices = set()
+    old = many[2]
+    found = dict(
+        status="none",
+        edit=None,
+        reason="",
+        guide=[
+            _row(lines, single, "failing single-item command"),
+            _row(lines, batch, "failing batch command"),
+        ],
+        facts=[],
+        gaps=[],
+    )
+    if listed := sorted(f for f in files if f.startswith(old[2:])):
+        found["reason"] = (
+            f"The reference lists {listed[0]}, so {old} exists in this revision. "
+            "The commands may not be the problem."
+        )
+        return found
+    roots = {}
+    for a, b, lang in blocks:
+        if lang in _SHELL:
+            for i in range(a, b):
+                m = cmd.fullmatch(lines[i])
+                if m and m[1] == many[1] and m[2] != old:
+                    roots.setdefault(m[2], i)
+    named, choices = {}, set()
     for a, b, lang in blocks:
         if lang not in ("", "text", "console"):
             continue
-        output = "".join(lines[a:b])
+        words = {word.rstrip("/") for word in "".join(lines[a:b]).split()}
         for root in roots:
-            if root.rstrip("/") not in {word.rstrip("/") for word in output.split()}:
+            if root.rstrip("/") not in words:
                 continue
-            for name in re.findall(r"(?m)^[ \t]*\[1/\d+\] +([\w-]+)(?=\s|$)", output):
-                member = root + name + "/"
-                if any(f.startswith(member[2:]) for f in files):
+            for i in range(a, b):
+                m = re.match(r"[ \t]*\[(\d+)/\d+\] +([\w-]+(?:/[\w-]+)*)(?=\s|$)", lines[i])
+                if not m:
+                    continue
+                # Every named sample is evidence; only a plain first name is a candidate.
+                named.setdefault((root, m[2]), i)
+                member = root + m[2] + "/"
+                if m[1] == "1" and "/" not in m[2] and any(f.startswith(member[2:]) for f in files):
                     choices.add((root, member))
     if len(choices) != 1:
-        return None
+        found["reason"] = (
+            "The reference has no single sample from this guide's numbered output under "
+            + (", ".join(sorted(roots)) or "another folder the batch command runs on")
+            + "."
+        )
+        return found
     root, member = choices.pop()
-    lines[single] = lines[single].replace(one[2], member, 1)
-    lines[batch] = lines[batch].replace(many[2], root, 1)
-    return "".join(lines)
+    sample = member[len(root) : -1]
+    edit = list(lines)
+    edit[single] = edit[single].replace(one[2], member, 1)
+    edit[batch] = edit[batch].replace(old, root, 1)
+    found["edit"] = "".join(edit)
+    found["guide"] += [
+        _row(lines, roots[root], f"the same batch command on {root}"),
+        _row(lines, named[root, sample], f"output names the sample {sample}"),
+    ]
+    facts, gaps = found["facts"], found["gaps"]
+
+    def check(p, i, role, present):
+        if p not in {r["path"] for r in facts + gaps}:
+            (facts if present else gaps).append(_row(lines, i, role, p))
+
+    for (r, name), i in sorted(named.items(), key=lambda item: item[1]):
+        if r == root:
+            p = root[2:] + name + "/"
+            role = "suggested sample" if name == sample else "sample the guide's output names"
+            check(p, i, role, any(f.startswith(p) for f in files))
+    for a, b, lang in blocks:
+        if lang not in _SHELL:
+            continue
+        for i in range(a, b):
+            m = re.fullmatch(
+                r"\s*(?:\$\s+)?cp\s+(?:-\w+\s+)*([\w.][\w./-]*)\s+\S+\s*", lines[i]
+            )
+            if i in (single, batch) or not m or ".." in m[1].split("/"):
+                continue
+            p = m[1].removeprefix("./")
+            inside = p.rstrip("/") + "/"
+            check(
+                p,
+                i,
+                "file the guide copies",
+                p in files or any(f.startswith(inside) for f in files),
+            )
+    for m, i in ((one, single), (many, batch)):
+        if mod := re.search(r"(?:^|\s)-m +([\w.]+)", m[1]):
+            base = mod[1].replace(".", "/")
+            present = base + ".py" in files or any(f.startswith(base + "/") for f in files)
+            p = base + ".py" if base + ".py" in files or not present else base + "/"
+            check(p, i, f"module {mod[1]} that the command runs", present)
+    others = [r for r in facts if r["path"] != member[2:]]
+    if gaps:
+        n = len(gaps)
+        found.update(
+            status="review",
+            reason=f"The reference cannot show that {old} is missing: it lacks {n} other "
+            f"path{'s' if n > 1 else ''} this guide relies on. A partial list makes working "
+            "paths look missing. Give the complete tracked list (git ls-files).",
+        )
+    elif not others:
+        found.update(
+            status="review",
+            reason=f"The reference has the sample {member[2:]}, but nothing else in this guide "
+            f"can be checked against it, so it cannot show that {old} is missing. Check that "
+            "it is the complete tracked list (git ls-files).",
+        )
+    else:
+        n = len(others)
+        found.update(
+            status="suggested",
+            reason=f"The reference has the sample {member[2:]}, nothing under {old[2:]}, and all "
+            f"{n} other path{'s' if n > 1 else ''} this guide relies on. A plain list cannot "
+            "prove it is complete, so check the edit before using it.",
+        )
+    return found
+
+
+def _sample_paths(lines, indices, blocks, issue, manifest):
+    """The edit only when the reference supports it; see _sample_path_evidence."""
+    found = _sample_path_evidence(lines, indices, blocks, issue, manifest)
+    return found["edit"] if found and found["status"] == "suggested" else None
 
 
 def _cli_row(lines, gap, reference):
@@ -1112,6 +1228,42 @@ def propose(document, issue, *, reference=""):
     return candidate if candidate != document else None
 
 
+def explain(document, issue, *, reference=""):
+    """Read-only preview with the guide lines and reference facts behind it.
+
+    status "suggested": propose returns this edit. "review": a candidate edit the reference does
+    not support yet (propose returns None); gaps names what the reference lacks. "none": no edit,
+    with a reason when one is known. Only the sample-path check reports evidence so far; other
+    checks return their edit with empty evidence. Never claims more than propose.
+    """
+    edit = propose(document, issue, reference=reference)
+    found = None
+    if (
+        reference
+        and not _blocked(issue)
+        and _example_scope(issue) == "paths"
+        and not re.search(r"front ?matter|metadata|yaml", issue, re.IGNORECASE)
+    ):
+        lines, start = _body(document)
+        if not _syntax(list(lines), start, issue):
+            blocks = []
+            indices = list(_prose(lines, start, blocks))
+            found = _sample_path_evidence(lines, indices, blocks, issue, reference)
+    agrees = found and (found["status"] == "suggested") == (
+        edit is not None and edit == found["edit"]
+    )
+    if not agrees:
+        found = dict(
+            status="suggested" if edit else "none",
+            edit=edit,
+            reason="",
+            guide=[],
+            facts=[],
+            gaps=[],
+        )
+    return found
+
+
 def diagnose(document, issue, check, limit=12, *, ask=None, reference=""):
     """Fail closed on flaky checks, changed test inventories, crashes and partial fixes."""
     runs = []
@@ -1288,20 +1440,43 @@ if __name__ == "__main__":
         )
     else:
         edit = propose(source, args.issue, reference=reference)
-    if edit:
-        print("Unverified suggestion. No files changed.")
-        print(
-            "\n".join(
-                unified_diff(
-                    source.splitlines(),
-                    edit.splitlines(),
-                    fromfile=str(args.guide),
-                    tofile="suggestion",
-                    lineterm="",
-                )
+    report = explain(source, args.issue, reference=reference)
+
+    def diff(text, label):
+        return "\n".join(
+            unified_diff(
+                source.splitlines(),
+                text.splitlines(),
+                fromfile=str(args.guide),
+                tofile=label,
+                lineterm="",
             )
         )
+
+    def evidence():
+        print(report["reason"])
+        for row in report["guide"]:
+            print(f"  guide line {row['line']}: {row['role']}: {row['text']}")
+        for label, rows in (
+            ("in the reference", report["facts"]),
+            ("missing from the reference", report["gaps"]),
+        ):
+            for row in rows:
+                print(f"  {label}: {row['path']} ({row['role']}, line {row['line']})")
+
+    if edit:
+        print("Unverified suggestion. No files changed.")
+        if report["reason"] and report["edit"] == edit:
+            evidence()
+        print(diff(edit, "suggestion"))
+    elif report["status"] == "review":
+        print("Needs review. No files changed.")
+        evidence()
+        print("Possible edit, only if the reference is complete:")
+        print(diff(report["edit"], "possible edit"))
     else:
+        if report["reason"]:
+            print(report["reason"])
         print(
             "No supported edit. Candidate lines for testing:",
             suspect_lines(source, args.issue, reference=reference),
