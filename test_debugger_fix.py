@@ -1177,6 +1177,20 @@ class ClaudeWriter(unittest.TestCase):
         self.assertIn("starts", seen["input"])
         self.assertIn(doc, seen["input"])
 
+    def test_edits_are_read_from_a_reply_with_words_around_them(self):
+        """8 Dec 2026, third unseen set: a correct fix was dropped because the reply put one sentence before its
+        JSON block, so three proposals counted as no proposal."""
+        from claude_writer import claude_writer
+
+        doc = "See [List](#List).\n\n## List\n"
+        fixed = doc.replace("(#List)", "(#list)")
+        for reply in ('Anchor should be lowercase.\n\n```json\n[{"old": "(#List)", "new": "(#list)"}]\n```',
+                      'Edits:\n[{"old": "(#List)", "new": "(#list)"}]\nDone.',
+                      '```text\nnot this\n```\n```json\n[{"old": "(#List)", "new": "(#list)"}]\n```'):
+            with self.subTest(reply[:20]):
+                run, _ = self.fake(reply)
+                self.assertEqual(claude_writer(run=run)(doc, "x", None), fixed)
+
     def test_unusable_replies_give_no_proposal(self):
         from claude_writer import claude_writer
 

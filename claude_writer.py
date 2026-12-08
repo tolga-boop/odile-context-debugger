@@ -21,20 +21,28 @@ Document:
 {document}"""
 
 
-def _edits(reply):
-    text = reply.strip()
-    if fenced := re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S):
-        text = fenced[1]
-    try:
-        edits = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(edits, list) or not all(
+def _valid(edits):
+    return isinstance(edits, list) and all(
         isinstance(e, dict) and set(e) == {"old", "new"} and all(isinstance(v, str) for v in e.values()) and e["old"]
         for e in edits
-    ):
-        return None
-    return edits
+    )
+
+
+def _edits(reply):
+    """The edit list from a reply, wherever it sits: the whole reply, a fenced block, or the outermost [...] span.
+    8 Dec 2026: a correct fix was lost because one sentence came before its JSON block."""
+    text = reply.strip()
+    spans = [text] + [m[1] for m in re.finditer(r"```[\w-]*\s*(.*?)\s*```", text, re.S)]
+    if (a := text.find("[")) != -1 and (b := text.rfind("]")) > a:
+        spans.append(text[a : b + 1])
+    for span in spans:
+        try:
+            edits = json.loads(span)
+        except ValueError:
+            continue
+        if _valid(edits):
+            return edits
+    return None
 
 
 def claude_writer(model=None, timeout=600, run=subprocess.run):
