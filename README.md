@@ -2,6 +2,36 @@
 
 Which retrieved passage changes whether a generated patch passes a real test? Download this repository and open **[index.html](index.html)** in a browser. Pick a Django bug, toggle one passage, and compare the raw edits from Gemma 3 4B and Qwen3 4B. The viewer works offline. The [results table](fresh/RESULTS.md) lists every subset and identifies single-passage changes between executed test outcomes.
 
+## Check an instruction in your own guide
+
+Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. This local tool only reads the document. It prints a diff or up to three lines worth testing. It does not install anything, write to the guide, run project commands or download a model.
+
+For a reproducible diagnosis, pass a trusted check to `diagnose` in [debugger_fix.py](debugger_fix.py). For example, the following check verifies an instruction and preserves a working control.
+
+```python
+from debugger_fix import diagnose
+
+guide = "Launch with `--old-mode`.\nKeep the backup.\n"
+
+def check(text):
+    return {
+        "launch": "`--new-mode`" in text and "--old-mode" not in text,
+        "backup": "Keep the backup." in text,
+    }
+
+result = diagnose(guide, "Replace --old-mode with --new-mode", check)
+assert result["status"] == "repaired" and result["lines"] == [1]
+print([sum(run["tests"].values()) for run in result["runs"]])  # [1, 1, 2, 1, 2]
+```
+
+Use disposable copies. The callback must evaluate each supplied string afresh and return stable test names and Boolean results. It runs with your permissions, so use checks you trust. The debugger tests the original twice, tries a proposed edit or temporarily blanks ranked lines, restores the original and repeats a passing candidate. It rejects changes in the test list and inconsistent replays.
+
+- **Repaired** means the proposed edit passed every check you supplied. Review the diff and the coverage of those checks before using it.
+- **Isolated** means suppressing one line changed the result. The correct replacement may still be unknown.
+- **Unresolved** means no candidate passed. **Inconclusive** means the check failed or gave inconsistent evidence. An **already passing** guide needs no intervention for these checks.
+
+The editor recognizes explicit substitutions and a limited set of Markdown defects. It cannot infer missing product facts. Its line ranking is a search aid. The optional `assisted` function sends excerpts to the callback you provide, so use a trusted local writer for private text. The viewer below replays a separate, fixed experiment.
+
 ## Two results you can replay
 
 - **Empty form fields, Qwen writing an edit.** Start with implementation A and add form-field documentation C. An existing one-to-one test recovers, taking the suite from 3/5 to 4/5. The empty-field bug still fails.
