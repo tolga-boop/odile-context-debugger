@@ -1200,3 +1200,35 @@ class ClaudeWriter(unittest.TestCase):
             with self.subTest(reply):
                 run, _ = self.fake(reply)
                 self.assertIsNone(claude_writer(run=run)(doc, "x", None))
+
+
+class ProveKeepsOnlyWhatTheTestNeeds(unittest.TestCase):
+    """8 Dec 2026, set 3: a proved JSON fix also rewrote a different example nobody asked about, and graded wrong.
+    After a proposal passes, prove() drops each separate change the tests do not need, then proves what is left."""
+
+    doc = "# Config\n\nStart with `--old-mode`.\n\nOther text.\n\nKeep the backup.\n"
+
+    @staticmethod
+    def check(text):
+        return {"starts": "--new-mode" in text, "backup": "Keep the backup." in text}
+
+    def test_an_unneeded_extra_change_is_dropped(self):
+        from debugger_fix import prove
+
+        extra = self.doc.replace("--old-mode", "--new-mode").replace("Other text.", "Different text.")
+        r = prove(self.doc, "The start flag is wrong.", self.check, lambda *a: extra)
+        self.assertEqual(r["status"], "proved")
+        self.assertEqual(r["candidate"], self.doc.replace("--old-mode", "--new-mode"))
+        self.assertEqual(r["lines"], [3])
+        self.assertEqual(r["trimmed"], [5])
+
+    def test_changes_the_tests_need_are_kept(self):
+        from debugger_fix import prove
+
+        check = lambda t: {"starts": "--new-mode" in t, "backup": "Keep the backup copy." in t}  # noqa: E731
+        both = self.doc.replace("--old-mode", "--new-mode").replace("Keep the backup.", "Keep the backup copy.")
+        r = prove(self.doc, "x", check, lambda *a: both)
+        self.assertEqual((r["status"], r["candidate"], r["trimmed"]), ("proved", both, []))
+        one = self.doc.replace("--old-mode", "--new-mode")
+        r = prove(self.doc, "x", self.check, lambda *a: one)
+        self.assertEqual((r["candidate"], r["trimmed"]), (one, []))

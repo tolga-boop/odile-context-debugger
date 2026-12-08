@@ -1432,6 +1432,29 @@ def diagnose(document, issue, check, limit=12, *, ask=None, reference=""):
     )
 
 
+def _trim(lines, candidate, passes):
+    """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example).
+    Returns the smallest passing proposal found greedily and the original line numbers of the dropped changes."""
+    new = candidate.splitlines(True)
+    ops = SequenceMatcher(None, lines, new, autojunk=False).get_opcodes()
+    hunks = [k for k, op in enumerate(ops) if op[0] != "equal"]
+
+    def build(keep):
+        out = []
+        for k, (op, i1, i2, j1, j2) in enumerate(ops):
+            out += new[j1:j2] if op == "equal" or k in keep else lines[i1:i2]
+        return "".join(out)
+
+    keep, trimmed = set(hunks), []
+    for k in hunks:
+        trial = build(keep - {k})
+        if trial != "".join(lines) and passes(trial):
+            keep.discard(k)
+            i1, i2 = ops[k][1], ops[k][2]
+            trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
+    return build(keep), trimmed
+
+
 def prove(document, issue, check, write, *, attempts=2):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
@@ -1485,9 +1508,20 @@ def prove(document, issue, check, write, *, attempts=2):
         if not result or result.keys() != original.keys():
             return report("inconclusive", reason="the check failed or its tests changed on the proposal")
         if all(result.values()):
+
+            def passes(text):
+                r = observe(text)
+                return bool(r) and r.keys() == original.keys() and all(r.values())
+
+            trimmed_text, trimmed = _trim(lines, candidate, passes)
+            if trimmed:
+                candidate, result = trimmed_text, observe(trimmed_text)
+                if not result or result.keys() != original.keys() or not all(result.values()):
+                    return report("inconclusive", reason="the trimmed proposal did not pass again")
             if observe(document) != original or observe(candidate) != result:
                 return report("inconclusive", reason="undo or reapply did not repeat the results")
-            return report("proved", candidate=candidate, lines=changed, fixed=failing)
+            return report("proved", candidate=candidate, lines=_changes(lines, candidate), fixed=failing,
+                          trimmed=trimmed)
         feedback = sorted(k for k, v in result.items() if not v)
     return report("unproved", failing=failing)
 
