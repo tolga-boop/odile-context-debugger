@@ -651,13 +651,21 @@ def _navigation(lines, indices, issue, ask=None):
             if suffix.isdigit() and base in targets:
                 continue
             hits.append((i, m))
-    named = [
-        (i, m)
-        for i, m in hits
-        if m[1].lower() in q
-        or "#" + m[2].lower() in q
-        or re.sub(r"^(?:read|see|view|open) (?:the )?", "", m[1].lower()) in q
-    ]
+    # A quoted label names exactly that link (8 Dec 2026: "package sources" named a "package source" link by
+    # substring); without quotes, the label only has to appear in the complaint.
+    quoted = {
+        re.sub(r"\s+", " ", s).strip().casefold()
+        for pair in re.findall(r"“([^”]{1,120})”|\"([^\"]{1,120})\"", issue)
+        for s in pair
+        if s
+    }
+
+    def says(label):
+        label = re.sub(r"\s+", " ", label).strip().casefold()
+        bare = re.sub(r"^(?:read|see|view|open) (?:the )?", "", label)
+        return label in quoted or bare in quoted if quoted else label in q or bare in q
+
+    named = [(i, m) for i, m in hits if says(m[1]) or "#" + m[2].lower() in q]
     if named:
         hits = named
     elif hits and any(

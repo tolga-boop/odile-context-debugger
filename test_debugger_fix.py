@@ -1232,3 +1232,27 @@ class ProveKeepsOnlyWhatTheTestNeeds(unittest.TestCase):
         one = self.doc.replace("--old-mode", "--new-mode")
         r = prove(self.doc, "x", self.check, lambda *a: one)
         self.assertEqual((r["candidate"], r["trimmed"]), (one, []))
+
+
+class QuotedLabelMeansThatLink(unittest.TestCase):
+    """8 Dec 2026, third unseen set: the complaint quoted the "package sources" link (malformed, so no rule applies)
+    and the rules repaired a different broken link labelled "package source" because one label sits inside the other.
+    When the complaint quotes a label, only a link with exactly that label is the one it names."""
+
+    doc = (
+        "# Guide\n\nPick a [release channel](#release-channel) first.\n\n## Release Channels\n\nStable and beta.\n\n"
+        "## Notes\n\nSee [release channels](#release-channels] for the list.\n"
+    )
+
+    def test_a_longer_quoted_label_does_not_name_a_shorter_one(self):
+        from debugger_fix import suspect_lines
+
+        q = "The “release channels” link in the notes is not rendered as a link."
+        self.assertIsNone(propose(self.doc, q))
+        self.assertEqual(suspect_lines(self.doc, q)[0], 11, "the quoted link's line comes first")
+
+    def test_the_exactly_quoted_label_is_still_repaired(self):
+        q = "The “release channel” link does not take me to the matching section."
+        self.assertEqual(propose(self.doc, q), self.doc.replace("](#release-channel) first", "](#release-channels) first"))
+        unquoted = "The release channel link does not take me to the matching section."
+        self.assertEqual(propose(self.doc, unquoted), propose(self.doc, q))
