@@ -22,6 +22,10 @@ python3 debugger_fix.py guide.md "Fill the missing CLI row in the provider table
 
 In Python pass the content as the optional `reference=` keyword to `propose`, `suspect_lines`, `assisted`, `diagnose` or `explain`. `explain` returns the status (`suggested`, `review` or `none`), the edit, the reason, and the guide lines, reference facts and gaps behind it; so far only the missing-input check reports its evidence. The preview cannot verify that the reference is complete or came from the same revision; it checks only that the list agrees with the guide. For an inserted row, the reported line number points to its location in the proposed document.
 
+### Prove a proposed fix with your own test
+
+`prove(document, issue, check, write)` keeps a proposed fix only when your test proves it. `write(document, issue, feedback)` is any proposer (a model, a person or `propose`) and returns the edited document or `None`; `check(text)` runs your tests on a disposable copy and returns `{test_id: passed}`. A fix is proved when the original fails the same way twice, the proposal passes every test, the original fails again and the proposal passes again. One retry receives only the names of the tests that still failed. `claude_writer()` in `claude_writer.py` is a ready writer: headless Claude Code on your own login, with tools, MCP servers and settings off, in an empty temporary folder, answering with exact edits. The core module stays offline; only the writer you pass talks to a model.
+
 On Apple Silicon with the MLX packages and cached snapshots specified below, you can opt into local assistance for an unresolved link.
 
 ```sh

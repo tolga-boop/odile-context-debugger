@@ -1076,3 +1076,113 @@ class UnclosedFinalFence(unittest.TestCase):
         n = (self.head + "```").count("\n") + 1
         self.assertIn(n, suspect_lines(bare, self.q), "the open fence is reported")
         self.assertIn(n, suspect_lines(prose, self.q))
+
+
+class ProveWithYourTest(unittest.TestCase):
+    """8 Dec 2026 (Tolga: yes to "Claude proposes the fix, our debugger proves it with your test"). Any writer proposes;
+    prove() accepts only what the team's own test confirms: original fails twice the same way, the change passes every
+    test, undo fails again, reapply passes again. One retry gets the failing test names, nothing else."""
+
+    doc = "# Run\n\nStart with `--old-mode`.\nKeep the backup.\n"
+    good = doc.replace("--old-mode", "--new-mode")
+
+    @staticmethod
+    def check(text):
+        return {"starts": "--new-mode" in text, "backup": "Keep the backup." in text}
+
+    def scripted(self, *answers):
+        calls = []
+
+        def write(document, issue, feedback):
+            calls.append(feedback)
+            return answers[len(calls) - 1] if len(calls) <= len(answers) else None
+        return write, calls
+
+    def test_a_proposal_is_kept_only_when_the_test_proves_it(self):
+        from debugger_fix import prove
+
+        write, calls = self.scripted(self.good)
+        r = prove(self.doc, "The start flag is wrong.", self.check, write)
+        self.assertEqual((r["status"], r["candidate"], r["lines"], r["fixed"]), ("proved", self.good, [3], ["starts"]))
+        self.assertEqual(calls, [None])
+        self.assertEqual([run["tests"]["starts"] for run in r["runs"]], [False, False, True, False, True])
+
+    def test_one_retry_with_the_failing_test_names(self):
+        from debugger_fix import prove
+
+        wrong = self.doc.replace("--old-mode", "--other-mode")
+        write, calls = self.scripted(wrong, self.good)
+        r = prove(self.doc, "The start flag is wrong.", self.check, write)
+        self.assertEqual((r["status"], calls), ("proved", [None, ["starts"]]))
+        write, calls = self.scripted(wrong, wrong, self.good)
+        r = prove(self.doc, "The start flag is wrong.", self.check, write)
+        self.assertEqual((r["status"], len(calls), r["failing"]), ("unproved", 2, ["starts"]))
+
+    def test_a_fix_that_breaks_another_test_is_not_proved(self):
+        from debugger_fix import prove
+
+        breaks = self.good.replace("Keep the backup.", "Delete the backup.")
+        write, _ = self.scripted(breaks, breaks)
+        self.assertEqual(prove(self.doc, "The start flag is wrong.", self.check, write)["status"], "unproved")
+
+    def test_flaky_passing_and_broken_inputs(self):
+        from debugger_fix import prove
+
+        flips = iter([True, False, True, False, True, False])
+        flaky = lambda text: {"starts": next(flips), "backup": True}  # noqa: E731
+        never = lambda *a: self.fail("the writer must not run")  # noqa: E731
+        self.assertEqual(prove(self.doc, "x", flaky, never)["status"], "inconclusive")
+        self.assertEqual(prove(self.good, "x", self.check, never)["status"], "already passing")
+        for answer in (None, self.doc, 42):
+            write, _ = self.scripted(answer)
+            self.assertEqual(prove(self.doc, "x", self.check, write)["status"], "unproved")
+
+        def boom(*a):
+            raise RuntimeError("writer down")
+        self.assertEqual(prove(self.doc, "x", self.check, boom)["attempts"], [{"error": "RuntimeError"}])
+        renamed = lambda text: {"starts" if text == self.doc else "renamed": "--new-mode" in text, "backup": True}  # noqa: E731
+        write, _ = self.scripted(self.good)
+        self.assertEqual(prove(self.doc, "x", renamed, write)["status"], "inconclusive")
+
+
+class ClaudeWriter(unittest.TestCase):
+    """The adapter runs headless Claude Code with tools, MCP servers and settings off, in an empty temporary folder,
+    and applies only edits whose old text occurs exactly once. No real call here: the runner is faked."""
+
+    def fake(self, reply):
+        import json
+        import types
+
+        seen = {}
+
+        def run(cmd, **kw):
+            seen.update(cmd=cmd, **kw)
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps({"result": reply, "is_error": False}), stderr="")
+        return run, seen
+
+    def test_edits_are_applied_exactly_and_the_call_is_sealed(self):
+        import os
+        from claude_writer import claude_writer
+
+        doc = "# Run\n\nStart with `--old-mode`.\n"
+        run, seen = self.fake('```json\n[{"old": "--old-mode", "new": "--new-mode"}]\n```')
+        out = claude_writer(run=run)(doc, "The start flag is wrong.", ["starts"])
+        self.assertEqual(out, doc.replace("--old-mode", "--new-mode"))
+        cmd = seen["cmd"]
+        for flag in ("-p", "--strict-mcp-config", "--no-session-persistence"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "")
+        self.assertFalse(os.path.exists(seen["cwd"]), "ran in a temporary folder that is gone")
+        self.assertIn("starts", seen["input"])
+        self.assertIn(doc, seen["input"])
+
+    def test_unusable_replies_give_no_proposal(self):
+        from claude_writer import claude_writer
+
+        doc = "a b a\n"
+        for reply in ("[]", "NO CHANGE", "not json", '[{"old": "a", "new": "c"}]', '[{"old": "zz", "new": "c"}]',
+                      '[{"old": "b"}]', '{"old": "b", "new": "c"}'):
+            with self.subTest(reply):
+                run, _ = self.fake(reply)
+                self.assertIsNone(claude_writer(run=run)(doc, "x", None))

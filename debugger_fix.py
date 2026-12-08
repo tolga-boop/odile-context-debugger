@@ -1432,6 +1432,66 @@ def diagnose(document, issue, check, limit=12, *, ask=None, reference=""):
     )
 
 
+def prove(document, issue, check, write, *, attempts=2):
+    """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
+    debugger proves it with your test").
+
+    write(document, issue, feedback) returns a complete edited document or None; feedback is None first, then the
+    names of the tests the last proposal failed, and nothing else. The writer may be a model, a person or propose().
+    check(text) runs the team's tests on a disposable copy and returns {stable_test_id: passed_bool}. Proved means:
+    the original fails the same way twice, the proposal passes every test, the original fails again and the
+    proposal passes again. Never writes files."""
+    runs, tries = [], []
+
+    def observe(text):
+        try:
+            result = check(text)
+        except Exception as exc:  # noqa: BLE001 - the team's check may fail arbitrarily
+            runs.append({"error": type(exc).__name__})
+            return None
+        if (
+            not isinstance(result, dict)
+            or not result
+            or not all(isinstance(k, str) and k.strip() and type(v) is bool for k, v in result.items())
+        ):
+            runs.append({"invalid": True})
+            return None
+        runs.append({"sha256": sha256(text.encode()).hexdigest(), "tests": dict(result)})
+        return dict(result)
+
+    def report(status, **fields):
+        return dict(status=status, runs=runs, attempts=tries, **fields)
+
+    original = observe(document)
+    if not original or observe(document) != original:
+        return report("inconclusive", reason="the original does not give the same results twice")
+    if all(original.values()):
+        return report("already passing")
+    lines = document.splitlines(True)
+    failing = sorted(k for k, v in original.items() if not v)
+    feedback = None
+    for _ in range(attempts):
+        try:
+            candidate = write(document, issue, feedback)
+        except Exception as exc:  # noqa: BLE001 - a writer may be a remote model
+            tries.append({"error": type(exc).__name__})
+            break
+        if not isinstance(candidate, str) or candidate == document:
+            tries.append({"proposal": None})
+            break
+        result = observe(candidate)
+        changed = _changes(lines, candidate)
+        tries.append({"sha256": sha256(candidate.encode()).hexdigest(), "lines": changed, "tests": result})
+        if not result or result.keys() != original.keys():
+            return report("inconclusive", reason="the check failed or its tests changed on the proposal")
+        if all(result.values()):
+            if observe(document) != original or observe(candidate) != result:
+                return report("inconclusive", reason="undo or reapply did not repeat the results")
+            return report("proved", candidate=candidate, lines=changed, fixed=failing)
+        feedback = sorted(k for k, v in result.items() if not v)
+    return report("unproved", failing=failing)
+
+
 def assisted(document, issue, ask, *, reference=""):
     """Use a local writer for a unique span only. Treat its output as untrusted data."""
     direct = propose(document, issue, reference=reference)
