@@ -1,17 +1,55 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Odile Context Debugger</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f7f6ef;color:#173428;font:16px/1.55 system-ui,sans-serif}main{max-width:960px;margin:auto;padding:32px 20px}header{border-bottom:2px solid;padding-bottom:10px}h1{font:clamp(2rem,6vw,3.5rem)/1.06 Georgia,serif;margin:30px 0 10px}p{max-width:78ch}fieldset{margin:18px 0;border:1px solid #83968b;padding:1em}select{font:inherit;padding:4px;max-width:100%}label{display:block;margin:4px 0;overflow-wrap:anywhere}input{accent-color:#195d3d}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;border-top:3px solid #397252}h2{margin:.55em 0 .15em}pre{background:#1c362d;color:white;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:3px;font:13px/1.5 ui-monospace,monospace}summary{cursor:pointer}a{color:#075f3f}@media(max-width:680px){section{grid-template-columns:1fr}} </style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6ef;color:#173428;font:16px/1.55 system-ui,sans-serif}main{max-width:960px;margin:auto;padding:32px 20px}header{border-bottom:2px solid;padding-bottom:10px}h1{font:clamp(2rem,6vw,3.5rem)/1.06 Georgia,serif;margin:30px 0 10px}p{max-width:78ch}fieldset{margin:18px 0;border:1px solid #83968b;padding:1em}select{font:inherit;padding:4px;max-width:100%}label{display:block;margin:4px 0;overflow-wrap:anywhere}input{accent-color:#195d3d}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}article{min-width:0;border-top:3px solid #397252}h2{margin:.55em 0 .15em}pre{background:#1c362d;color:white;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:3px;font:13px/1.5 ui-monospace,monospace}summary{cursor:pointer}a{color:#075f3f}@media(max-width:680px){section{grid-template-columns:1fr}}
+button{cursor:pointer;font:inherit;padding:7px 13px;border:1px solid #48765c;color:#153f33;background:#fff;border-radius:6px}
+button:hover,button[aria-pressed=true]{color:white;background:#1c513c}
+#pairs:empty,#examples:empty{display:none}
+#examples,#pairs{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 22px}
+#pairs>article{flex:1 1 340px;background:#fff;padding:14px 18px;border:1px solid #c9d4c9;border-radius:9px}
+#pairs h2{margin:0;font-size:1.16rem}
+#pairs p{margin:8px 0 12px;font-size:.94rem;overflow-wrap:anywhere}
+.compare{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.compare button{font-weight:600;padding:6px 0;font-size:.92rem}
+.compare small{display:block;font-weight:400;font-size:.85rem}
+.compare button:last-child:not([aria-pressed=true]):not(:hover){color:#92370d;background:#fff1e3;border-color:#cd9779}
+</style>
 <main><header><strong>Odile Labs</strong> · Context Debugger</header><h1>What changes when the model sees one more passage?</h1><p>Compare two local models on the same historical Django bug. Toggle passages to inspect their recorded answers and the test results for each applicable edit.</p>
-<label>Bug <select id="bug"></select></label><p id="issue"></p>
-<label>Task <select id="mode"><option value="free">Write the edit from scratch</option><option value="choice">Select a prepared edit</option></select></label><fieldset><legend>Retrieved passages</legend><div id="chunks"></div></fieldset><section id="models" aria-live="polite"></section><details><summary>View selected passages and prepared edits</summary><pre id="source"></pre></details><p><a href="demo.html">Original Django experiment</a> · <a href="fresh/RESULTS.md">All comparisons</a></p></main>
+<nav aria-label="Recorded failures" id="examples"></nav><label>Bug <select id="bug"></select></label><p id="issue"></p>
+<label>Task <select id="mode"><option value="free">Write the edit from scratch</option><option value="choice">Select a prepared edit</option></select></label><div id="pairs"></div><fieldset><legend>Retrieved passages</legend><div id="chunks"></div></fieldset><section id="models" aria-live="polite"></section><details><summary>View selected passages and prepared edits</summary><pre id="source"></pre></details><p><a href="demo.html">Original Django experiment</a> · <a href="fresh/RESULTS.md">All comparisons</a></p></main>
 <script type="application/json" id="data">EVIDENCE_DATA</script><script>
 const el=id=>document.getElementById(id), data=JSON.parse(el('data').textContent);
 function add(parent,tag,text){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node}
 data.forEach(item=>add(el('bug'),'option',item.key));
+function compare(c,mode){
+  const area=el('pairs');
+  area.replaceChildren();
+  for(const pair of c.pairs.filter(p=>p.tag.endsWith('-'+mode))){
+    const box=add(area,'article','');
+    const model=pair.tag.startsWith('gemma-')?'Gemma 3 4B':'Qwen3 4B';
+    add(box,'h2',model+' · '+pair.pair.join(' + '));
+    add(box,'p','Only the combination failed '+pair.failed.map(t=>t.split('.').pop()).join(', ')+' in these four comparisons. Both runs agreed. Pick a result to see the answers.');
+    const grid=add(box,'div','');
+    grid.className='compare';
+    pair.masks.forEach((mask,i)=>{
+      const button=add(grid,'button',mask.split('').join(' + ')||'None');
+      button.dataset.mask=mask;
+      add(button,'small',pair.scores[i]+'/'+pair.total+' pass');
+      button.onclick=()=>{c.chunks.forEach((p,j)=>{el('chunk'+j).checked=mask.includes(p.id)});show()};
+    });
+  }
+}
+data.forEach((c,i)=>{
+  for(const tag of new Set(c.pairs.map(p=>p.tag))){
+    const first=c.pairs.find(p=>p.tag===tag);
+    const jump=add(el('examples'),'button','Replay a failure with '+first.pair.join(' + ')+' · '+c.key.split('-').pop());
+    jump.onclick=()=>{el('bug').selectedIndex=i;el('mode').value=tag.split('-')[1];setup();el('pairs').querySelector('button[data-mask="'+first.masks[3]+'"]').click()};
+  }
+});
 function show(){const c=data[el('bug').selectedIndex], mode=el('mode').value, shown=c.chunks.filter((v,i)=>el('chunk'+i).checked), mask=shown.map(x=>x.id).join('');el('models').replaceChildren();
+el('pairs').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mask===mask)));
 for(const model of ['gemma','qwen']){const box=add(el('models'),'article','');add(box,'h2',model==='gemma'?'Gemma 3 4B':'Qwen3 4B');const runs=c.states[model+'-'+mode][mask];const r=runs[0], res=r.result;
 add(box,'strong',r.verdict);add(box,'p',res&&res.suite_total?(res.suite_total-res.failed_tests.length)+'/'+res.suite_total+' tests passed. '+res.failed_tests.map(t=>t.split('.').pop()).join(', '):r.reason);
 add(box,'pre',r.answer);add(box,'small',runs[0].answer===runs[1].answer?'Identical reply in both runs.':'Replies differed between runs.');if(runs[0].answer!==runs[1].answer){add(box,'pre',runs[1].answer);}}
 el('source').textContent=shown.map(x=>x.path+' · line '+x.line+'\n'+x.body).join('\n\n')+(mode==='choice'?'\n\n'+c.choices.map(x=>x.id+' · '+x.text).join('\n'):'');}
-function setup(){const c=data[el('bug').selectedIndex];el('issue').textContent=c.issue.split('\n')[0];el('chunks').replaceChildren();c.chunks.forEach((x,i)=>{const l=add(el('chunks'),'label',''),b=document.createElement('input');b.type='checkbox';b.id='chunk'+i;b.checked=true;b.onchange=show;l.append(b,' '+x.id+' · '+x.path+' · line '+x.line);});show()}
-el('mode').onchange=show;el('bug').onchange=setup;setup();</script></html>
+function setup(){const c=data[el('bug').selectedIndex];el('issue').textContent=c.issue.split('\n')[0];compare(c,el('mode').value);el('chunks').replaceChildren();c.chunks.forEach((x,i)=>{const l=add(el('chunks'),'label',''),b=document.createElement('input');b.type='checkbox';b.id='chunk'+i;b.checked=true;b.onchange=show;l.append(b,' '+x.id+' · '+x.path+' · line '+x.line);});show()}
+el('mode').onchange=()=>{compare(data[el('bug').selectedIndex],el('mode').value);show()};el('bug').onchange=setup;setup();</script></html>

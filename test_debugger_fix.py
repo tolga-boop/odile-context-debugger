@@ -305,3 +305,145 @@ class SyntaxTests(unittest.TestCase):
         )
         self.assertEqual(propose(doc, issue), doc.replace("[x']", "[xx]"))
         self.assertIsNone(propose(doc.replace("a[xx]", ""), issue))
+
+
+class Navigation(unittest.TestCase):
+    def test_table_anchor_and_intact_controls(self):
+        doc = "# API\n| App | [Retry policy](#retry-older) |\r\n## Retry policy\n"
+        q = "The Retry policy link is broken."
+        corrected = doc.replace("#retry-older", "#retry-policy")
+        self.assertEqual(propose(doc, q), corrected)
+        self.assertIsNone(propose(corrected, q))
+        for s in [
+            "`[Retry policy](#old)`\n",
+            "```\n[Retry policy](#old)\n```\n",
+            "![Retry policy](#old)\n",
+            "[Retry policy](https://test.example/#old)\n",
+        ]:
+            self.assertIsNone(propose(s + "## Retry policy\n", q))
+        self.assertIsNone(propose(doc, "Don't change the Retry policy link."))
+        self.assertIsNone(propose(doc + "## Retry policy\n", q))
+
+    def test_preserve_alternative_anchors_and_unrelated_links(self):
+        q = "The Help page link goes nowhere."
+        for s in ['<a id="help"></a>', "## Config {#help}", "## Help"]:
+            self.assertIsNone(propose(s + "\n## Help page\n[Help page](#help)\n", q))
+        doc = "[Help page](#absent) and [Sign up](#legacy).\n## Help page\n## Sign up\n"
+        self.assertEqual(propose(doc, q), doc.replace("#absent", "#help-page"))
+        self.assertIsNone(propose(doc, "A link is broken."))
+
+    def test_missing_optional_cross_reference(self):
+        doc = "| Alert | Here (see [Setup tips](#setup-tips)) |\n## Other\n"
+        q = "The Setup tips link does not lead to a section."
+        self.assertEqual(propose(doc, q), "| Alert | Here |\n## Other\n")
+        self.assertIsNone(propose("[Setup tips](#setup-tips)\n## Other\n", q))
+        self.assertIsNone(propose(doc.replace("Setup tips", "Private notes"), q))
+
+    def test_duplicate_sections_must_agree_and_share_parent(self):
+        q = "This guide repeats entire sections. Remove duplicate sections."
+        section = "## Setup\n\nSwitch on.\n"
+        doc = "# Manual\n" + section + "\n" + section + "\n## Done\n"
+        self.assertEqual(propose(doc, q), "# Manual\n" + section + "\n## Done\n")
+        for s in (
+            section + "# Part B\n" + section,
+            section + "## Setup\nSwitch off.\n",
+            doc + "See [second](#setup-1)\n",
+        ):
+            self.assertIsNone(propose(s, q))
+        from debugger_fix import suspect_lines
+
+        self.assertEqual(suspect_lines(section + "## Setup\nSwitch off.\n", q), [1, 4])
+
+    def test_consistent_numbered_section_reference(self):
+        doc = "See [2. Run `acct`](#old-run).\n## 2. Run `acct`\n"
+        self.assertEqual(
+            propose(doc, "The section link fails."),
+            doc.replace("#old-run", "#2-run-acct"),
+        )
+
+    def test_strict_target_with_different_heading_spelling(self):
+        doc = "Jump to [Set up](#set-up).\n## Set up the client\n"
+        self.assertIsNone(propose(doc, "The Set up link is broken."))
+        self.assertEqual(
+            propose(doc, "The Set up link should go to the Set up the client section."),
+            doc.replace("#set-up", "#set-up-the-client"),
+        )
+
+    def test_renamed_target_requires_an_explicit_wrong_jump(self):
+        doc = "## Refunds\n## Refund policy\nSee [Refund policy](#refunds).\n"
+        self.assertIsNone(propose(doc, "Please check the links."))
+        self.assertEqual(
+            propose(doc, "The Refund policy link points to the wrong section."),
+            doc.replace("#refunds)", "#refund-policy)"),
+        )
+        self.assertIsNone(propose(doc, "The other link points to the wrong section."))
+
+    def test_mixed_link_request_cannot_retarget_an_unrelated_label(self):
+        doc = "## Start\n## Help\n[Help](#missing)\n"
+        self.assertIsNone(propose(doc, "The Start link is broken."))
+        self.assertIsNone(
+            propose(
+                "## History\n[unrelated](#old)\n",
+                "Go to this history page, a different link is broken.",
+            )
+        )
+
+    def test_structured_error_explains_a_rejected_repair(self):
+        from debugger_fix import suspect_lines
+
+        doc = "---\nfeature: @scope/sdk\n---\nSee the YAML docs."
+        self.assertEqual(suspect_lines(doc, "YAML fails to parse."), [2])
+        self.assertEqual(
+            diagnose(doc, "YAML fails to parse.", lambda _: {"load": False}, limit=0)[
+                "suspects"
+            ],
+            [2],
+        )
+
+    def test_stale_fragments_require_unique_evidence(self):
+        q = "The pricing link is stale."
+        for slug, title, fixed in [
+            ("rates2024", "Rates 2024", "rates-2024"),
+            (
+                "new-fees-and-surcharges-for-cards",
+                "New fees and surcharges for transfers",
+                "new-fees-and-surcharges-for-transfers",
+            ),
+        ]:
+            d = f"[Pricing](#{slug})\n## {title}\n"
+            self.assertEqual(propose(d, q), d.replace("#" + slug, "#" + fixed))
+        d = "[Pricing](#new-fees-for-members)\n## New fees for guests\n## New fees for visitors\n"
+        self.assertIsNone(propose(d, q))
+        self.assertIsNone(propose(d.replace("Pricing", "[Pricing]"), q))
+
+    def test_reference_definition_and_label_normalization(self):
+        d = "See [SETUP][] for instructions.\n## Setup\n[SETUP]: #SETUP\n"
+        self.assertEqual(
+            propose(d, "The setup link is broken."), d.replace("#SETUP", "#setup")
+        )
+        d = "[See the seat map](#old)\n## Seat map\n"
+        self.assertEqual(
+            propose(d, "The seat map link is broken."), d.replace("#old", "#seat-map")
+        )
+        self.assertIsNone(
+            propose(
+                d.replace("#old", "#old").replace("Seat map", "Seating map"),
+                "Check the link.",
+            )
+        )
+
+    def test_duplicate_prose_or_list_must_be_exact_and_adjacent(self):
+        for block, q in [
+            (
+                "Send the chips to the counting room.\n\n",
+                "The counting paragraph is repeated.",
+            ),
+            (
+                "- Pack the instrument\n- Lock the case\n",
+                "The checklist is duplicated.",
+            ),
+        ]:
+            doc = "# Morning\n" + block + block + "## Afternoon\n"
+            self.assertEqual(propose(doc, q), "# Morning\n" + block + "## Afternoon\n")
+            self.assertIsNone(propose(block + "## Changes\n" + block, q))
+            self.assertIsNone(propose("```\n" + doc + "```\n", q))

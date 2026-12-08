@@ -2,9 +2,11 @@
 
 Which retrieved passage changes whether a generated patch passes a real test? Download this repository and open **[index.html](index.html)** in a browser. Pick a Django bug, toggle one passage, and compare the raw edits from Gemma 3 4B and Qwen3 4B. The viewer works offline. The [results table](fresh/RESULTS.md) lists every subset and identifies single-passage changes between executed test outcomes.
 
+Select **Replay a failure** to compare four recorded results for the same model and task. For the decimal bug, Gemma chose a passing edit with neither passage, either passage alone, and a failing edit with both A and C. B and C show the same effect. Both pairs involve the same bug. The report checks both repeats and verifies the names and outcomes against the saved test logs. It skips any comparison without four executable, stable results.
+
 ## Check an instruction in your own guide
 
-Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. This local tool only reads the document. It prints a diff or up to three lines worth testing. It does not install anything, write to the guide, run project commands or download a model.
+Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. This local tool only reads the document. It previews a diff or identifies suspect lines. It can trace broken links in tables and flag conflicting copies of a section for review. It only suggests removing a repeated section if its contents match. It does not install anything, write to the guide, run project commands or download a model.
 
 For a reproducible diagnosis, pass a trusted check to `diagnose` in [debugger_fix.py](debugger_fix.py). For example, the following check verifies an instruction and preserves a working control.
 
@@ -53,7 +55,7 @@ There are 128 captured replies across two bugs. The repeated runs and overlappin
 From the repository root, use Python 3.10 or later. The first two commands run the unit checks. The last checks fixture and prompt hashes, pairs repetitions and model arms, and rebuilds the results table and offline viewer from the captured evidence. No downloads or model calls are required.
 
 ```sh
-python3 -m unittest test_context_report test_django_case
+python3 -m unittest test_context_report test_django_case test_debugger_fix
 python3 -m unittest discover -s fresh -p 'test_*.py'
 python3 fresh/report.py
 ```
@@ -66,7 +68,7 @@ The following commands assume a POSIX shell, Git, Python 3.10+ for the harness, 
 work=$(mktemp -d "$HOME/context-replay.XXXXXX")
 mkdir -p "$work/fresh/runs" "$work/fresh/oracles" "$work/fresh/free-oracles"
 cp -R fresh/cases "$work/fresh/"
-cp fresh/report.py fresh/viewer.html.in "$work/fresh/"
+cp fresh/report.py fresh/oracle.py fresh/viewer.html.in "$work/fresh/"
 cp demo.html "$work/"
 git clone --filter=blob:none --no-checkout https://github.com/django/django.git "$work/upstream"
 git -C "$work/upstream" worktree add --detach "$work/11163" e6588aa4e793b7f56f4cadbfa155b581e0efc59a

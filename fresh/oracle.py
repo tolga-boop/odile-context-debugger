@@ -69,14 +69,16 @@ def match_edit(case, source, answer):
     return verdict("unassessed")
 
 
-def parse_suite(log, exit_code, target):
+def parse_suite(log, exit_code, target, *, include_names=False):
     """Validate completion and extract named unittest outcomes, including skipped tests."""
     match = re.search(r"^Ran (\d+) tests? in [\d.]+s", log, re.M)
     if not match or not int(match[1]):
         raise ValueError("No completed tests")
+    # A failing subtest can leave the next method on the same output line.
+    log = re.sub(r"(?<=\.\.\. )(?=test\w* \([\w.]+\) \.\.\. )", "\n", log)
     cases = {}
     for method, context, status in re.findall(
-        r"^(test\w*) \(([\w.]+)\) (?:\.\.\. |[^\n]*\n[^\n]*?\.\.\. )(ok|FAIL|ERROR|skipped)\b",
+        r"^(test\w*) \(([\w.]+)\) (?:\.\.\. |[^\n]*\n(?!test\w* \()[^\n]*?\.\.\. )(ok|FAIL|ERROR|skipped)\b",
         log, re.M
     ):
         label = context if context.endswith("." + method) else context + "." + method
@@ -95,9 +97,14 @@ def parse_suite(log, exit_code, target):
         raise ValueError("Suite exit, failure summary and named failures disagree")
     if not failed and not re.search(r"^OK\b", log, re.M):
         raise ValueError("Missing test success summary")
-    return {"target_passed": cases[target] == "ok", "failed_tests": failed,
+    result = {"target_passed": cases[target] == "ok", "failed_tests": failed,
             "other_failed_tests": [label for label in failed if label != target],
             "suite_total": int(match[1]), "exit_code":exit_code}
+    if include_names:
+        if len(cases) != result["suite_total"] or "skipped" in cases.values():
+            raise ValueError("Incomplete or skipped test inventory")
+        return result, set(cases)
+    return result
 
 
 def patch(root, text):

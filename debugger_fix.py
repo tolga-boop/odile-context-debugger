@@ -10,6 +10,7 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 from hashlib import sha256
+from urllib.parse import unquote
 
 _SKIP = {
     "an",
@@ -394,12 +395,237 @@ def _structural(lines, indices, issue):
     return "".join(lines)
 
 
+def _slug(s):
+    return re.sub(r"[^\w -]", "", s.strip().lower()).replace(" ", "-")
+
+
+def _repeated_text(lines, indices):
+    visible = set(indices)
+    copies = []
+    for i in indices:
+        if lines[i].lstrip().startswith(("#", "|", ">")):
+            continue
+        # An adjacent whole paragraph or a repeated run of list items.
+        if re.match(r" *[-*+] ", lines[i]):
+            for size in range(1, min(12, (len(lines) - i) // 2) + 1):
+                if (
+                    i + size not in visible
+                    or lines[i : i + size] != lines[i + size : i + 2 * size]
+                ):
+                    continue
+                if all(
+                    j in visible and re.match(r" *[-*+] ", lines[j])
+                    for j in range(i, i + size * 2)
+                ):
+                    copies.append((i, i + size, i + 2 * size))
+                    break
+        elif i == 0 or not lines[i - 1].strip() or lines[i - 1].startswith("#"):
+            j = i + 1
+            while j in visible and not lines[j].lstrip().startswith("#"):
+                j += 1
+            k = j
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            end = k + j - i
+            if (
+                j < k
+                and lines[i:j] == lines[k:end]
+                and all(x in visible for x in range(k, end))
+                and (
+                    end == len(lines)
+                    or not lines[end].strip()
+                    or lines[end].startswith("#")
+                )
+            ):
+                copies.append((i, j, end))
+    if len(copies) != 1:
+        return [], None
+    a, b, end = copies[0]
+    return [a + 1, end], "".join(lines[:b] + lines[end:])
+
+
+def _near_anchor(targets, label, broken):
+    compact = unquote(broken).lower().replace("-", "")
+    title = re.sub(r"^(?:read|see|view|open)-", "", label)
+    tokens = broken.lower().split("-")
+    matches = []
+    for key in targets:
+        parts = key.split("-")
+        if not key:
+            continue
+        if (
+            compact == key.replace("-", "")
+            or title.replace("the-", "") == key.replace("the-", "")
+            or min(len(tokens), len(parts)) >= 5
+            and tokens[:4] == parts[:4]
+        ):
+            matches.append(key)
+    return matches[0] if len(matches) == 1 else label
+
+
+def _navigation(lines, indices, issue):
+    """Return suspect line numbers separately from any non-destructive edit."""
+    q = issue.lower()
+    repeat = re.search(r"duplicat|repeat|twice|redundan", q)
+    if repeat and re.search(r"paragraph|checklist|list items?|bullets?", q):
+        return _repeated_text(lines, indices)
+    duplicates = repeat and re.search(r"section|heading|block", q)
+    if not duplicates and not re.search(
+        r"\b(link\w*|anchor\w*|fragment|jump|cross-reference|toc|table of contents)\b",
+        q,
+    ):
+        return [], None
+    headings = []
+    targets = Counter()
+    stack = []
+    groups = {}
+    for i in indices:
+        line = lines[i].strip()
+        targets.update(
+            re.findall(r"""(?:\bid=["']|\bname=["']|\{#)([\w.-]+)["'}]""", line)
+        )
+        if not (m := re.fullmatch(r"(#{1,6})\s+(.+?)(?:\s+#+)?", line)):
+            continue
+        level = len(m[1])
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        name = _slug(re.sub(r"\s*\{#[\w.-]+\}$", "", m[2]))
+        groups.setdefault((tuple(stack), level, name), []).append(i)
+        stack.append((level, i))
+        headings.append((i, level))
+        targets[name] += 1
+    if duplicates:
+        repeated = [
+            (level, name, ids)
+            for (_, level, name), ids in groups.items()
+            if len(ids) > 1
+        ]
+        suspects = sorted(i + 1 for _, _, ids in repeated for i in ids)
+        if len(repeated) != 1:
+            return suspects, None
+        level, name, ids = repeated[0]
+        if len(ids) != 2 or not name or any(f"#{name}-" in s for s in lines):
+            return suspects, None
+
+        def end(start):
+            return next(
+                (i for i, n in headings if i > start and n <= level), len(lines)
+            )
+
+        a, b = ids
+        if "".join(lines[a : end(a)]).rstrip("\r\n") != "".join(
+            lines[b : end(b)]
+        ).rstrip("\r\n"):
+            return suspects, None
+        return suspects, "".join(lines[:b] + lines[end(b) :])
+    hits = []
+    references = set(re.findall(r"\[([^\[\]\n]+)\]\[\]", "".join(lines)))
+    for i in indices:
+        for m in re.finditer(
+            r"(?<![!\\])\[([^\[\]\n]+)\](?:\(#|: +#)([^\s()]+)(?=\)|\s|$)", lines[i]
+        ):
+            if lines[i][: m.start()].count("`") % 2:
+                continue
+            if "](#" in m[0] and lines[i][m.end() : m.end() + 1] != ")":
+                continue
+            if "](#" not in m[0] and (
+                lines[i][: m.start()].strip() or m[1] not in references
+            ):
+                continue
+            dest = unquote(m[2])
+            if dest in targets and not (
+                m[1].lower() in q
+                and re.search(
+                    r"\b(?:wrong (?:section|heading|anchor|target|destination)|does not (?:lead|take|jump).+matching section)\b",
+                    q,
+                )
+            ):
+                continue
+            base, _, suffix = dest.rpartition("-")
+            if suffix.isdigit() and base in targets:
+                continue
+            hits.append((i, m))
+    named = [
+        (i, m)
+        for i, m in hits
+        if m[1].lower() in q
+        or "#" + m[2].lower() in q
+        or re.sub(r"^(?:read|see|view|open) (?:the )?", "", m[1].lower()) in q
+    ]
+    if named:
+        hits = named
+    elif hits and any(
+        re.search(rf"(?<![a-z0-9]){re.escape(k)}-link(?![a-z0-9])", _slug(q))
+        for k in targets
+        if k
+    ):
+        return [], None
+    suspects = sorted({i + 1 for i, _ in hits})
+    if len({m.groups() for _, m in hits}) != 1:
+        return suspects, None
+    label, broken = hits[0][1].groups()
+    target = _slug(label)
+    if target not in targets:
+        # Prefer explicitly named destinations to approximate matches.
+        specified = [
+            k
+            for k in targets
+            if k
+            and re.search(
+                rf"(?:^|-)(?:to|under|renamed|called)-(?:the-)?{re.escape(k)}(?:-|$)",
+                _slug(q),
+            )
+        ]
+        if len(specified) == 1:
+            target = specified[0]
+        elif not specified and named:
+            target = _near_anchor(targets, target, broken)
+    if targets[target] == 1 and target != broken:
+        for i, m in reversed(hits):
+            lines[i] = lines[i][: m.start(2)] + target + lines[i][m.end(2) :]
+        return suspects, "".join(lines)
+    if (
+        named
+        and len(hits) == 1
+        and not targets[target]
+        and re.search(
+            r"no longer exists|does not lead|removed|deleted|nonexistent|doesn.t exist|no such",
+            q,
+        )
+    ):
+        i, m = hits[0]
+        optional = " (see " + m[0] + "))"
+        if optional in lines[i]:
+            lines[i] = lines[i].replace(optional, "", 1)
+            return suspects, "".join(lines)
+    return suspects, None
+
+
+def _changes(lines, edit):
+    diff = SequenceMatcher(None, lines, edit.splitlines(True), autojunk=False)
+    return [
+        i + 1
+        for op, a, b, _, _ in diff.get_opcodes()
+        if op != "equal"
+        for i in range(a, b)
+    ]
+
+
+def suspect_lines(document, issue, limit=12):
+    """Report conflicts for review without blanking headers or table rows."""
+    lines, start = _body(document)
+    if edit := propose(document, issue):
+        return _changes(lines, edit)[:limit]
+    suspects, _ = _navigation(lines, list(_prose(lines, start)), issue)
+    return suspects[:limit] if suspects else ranked_lines(document, issue, limit)
+
+
 def _blocked(issue):
     return (
         len(issue) > 1024
         or not issue.isprintable()
         or re.search(
-            r"\b(?:heading|title|do not|don.t|(?:never|avoid) (?:remove|rename|use|change|switch|replace|modify|edit|drop|delete))\b",
+            r"\b(?:do not|don.t|(?:never|avoid) (?:remove|rename|use|change|switch|replace|modify|edit|drop|delete))\b",
             issue,
             re.IGNORECASE,
         )
@@ -416,6 +642,9 @@ def propose(document, issue):
     if re.search(r"front ?matter|metadata|yaml", issue, re.IGNORECASE):
         return None
     indices = list(_prose(lines, start))
+    suspects, edit = _navigation(lines, indices, issue)
+    if suspects or re.search(r"\b(?:heading|title)\b", issue, re.IGNORECASE):
+        return edit
     pair = _correction(issue)
     if not pair:
         return _structural(lines, indices, issue)
@@ -490,14 +719,7 @@ def diagnose(document, issue, check, limit=12):
     def candidates():
         edit = propose(document, issue)
         if edit:
-            diff = SequenceMatcher(None, lines, edit.splitlines(True), autojunk=False)
-            changed = [
-                i + 1
-                for op, a, b, _, _ in diff.get_opcodes()
-                if op != "equal"
-                for i in range(a, b)
-            ]
-            yield "repaired", edit, changed
+            yield "repaired", edit, _changes(lines, edit)
         # Suppression alone can locate a cause but cannot establish the correct wording.
         for i in ranked_lines(document, issue, limit):
             s = lines[i - 1]
@@ -516,7 +738,7 @@ def diagnose(document, issue, check, limit=12):
         if observe(document) != original or observe(candidate) != result:
             return report("inconclusive")
         return report(status, lines=ids, candidate=candidate)
-    return report("unresolved")
+    return report("unresolved", suspects=suspect_lines(document, issue))
 
 
 def assisted(document, issue, ask):
@@ -528,7 +750,12 @@ def assisted(document, issue, ask):
         r"front ?matter|metadata|yaml", issue, re.IGNORECASE
     ):
         return None
-    lines = document.splitlines(keepends=True)
+    lines, start = _body(document)
+    if (
+        re.search(r"\b(?:heading|title)\b", issue, re.IGNORECASE)
+        or _navigation(lines, list(_prose(lines, start)), issue)[0]
+    ):
+        return None
     ids = ranked_lines(document, issue, 16)
     if not ids:
         return None
@@ -602,5 +829,5 @@ if __name__ == "__main__":
     else:
         print(
             "No supported edit. Candidate lines for testing:",
-            ranked_lines(source, args.issue, 3),
+            suspect_lines(source, args.issue),
         )

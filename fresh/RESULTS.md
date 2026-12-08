@@ -28,6 +28,10 @@ model_to_dict() should return an empty dict for an empty list of fields.
 - **qwen-free**: A → AC (test_onetoonefield began passing)
 - **qwen-choice**: No confirmed test-to-test flip.
 
+### Failures that require both passages
+
+No pair met the four-way test in both repeats.
+
 ## django__django-11206
 
 utils.numberformat.format renders small decimals in exponential notation.
@@ -53,4 +57,9 @@ utils.numberformat.format renders small decimals in exponential notation.
 - **gemma-choice**: A → AC (test_decimal_numbers began failing), B → BC (test_decimal_numbers began failing), C → AC (test_decimal_numbers began failing), C → BC (test_decimal_numbers began failing), AB → ABC (test_decimal_numbers began failing)
 - **qwen-free**: No confirmed test-to-test flip.
 - **qwen-choice**: No confirmed test-to-test flip.
+
+### Failures that require both passages
+
+- **gemma-choice** · ∅ 6/6, A 6/6, C 6/6, AC 5/6. Only the combination fails test_decimal_numbers in this comparison.
+- **gemma-choice** · ∅ 6/6, B 6/6, C 6/6, BC 5/6. Only the combination fails test_decimal_numbers in this comparison.
 
