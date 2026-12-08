@@ -975,3 +975,67 @@ class IncompleteReferences(unittest.TestCase):
             self.assertIn("missing from the reference: samples/beta/", out)
             self.assertIn("+single ./samples/alpha/ -f json -o one.json", out)
             self.assertEqual(doc.read_text(), self.guide)
+
+
+class InflectedAnchors(unittest.TestCase):
+    """8 Dec 2026, first blind set on unseen projects: two broken in-page links differed from their heading only
+    by a plural (#package-source vs "Package Sources", #publishable-repository vs "Publishable Repositories") and
+    were left alone. A link now matches a heading whose words differ only by a regular plural, if that heading is
+    the only such match. Names below are synthetic."""
+
+    issue = "The “{0}” link does not take me to the matching section."
+
+    def doc(self, link, label, *headings):
+        body = "".join(f"## {h}\n\nText about {h.lower()}.\n\n" for h in headings)
+        return f"# Guide\n\nFirst read the [{label}](#{link}) notes.\n\n{body}"
+
+    def test_plural_and_singular_differences_are_repaired(self):
+        for link, label, heading, fixed in (
+            ("package-source", "package source", "Package Sources", "package-sources"),
+            ("publishable-repository", "publishable repository", "Publishable Repositories", "publishable-repositories"),
+            ("build-boxes", "build boxes", "Build Box", "build-box"),
+            ("batches", "batches", "Batch", "batch"),
+            ("cache-classes", "cache classes", "Cache Class", "cache-class"),
+            ("movie-files", "movie files", "Movie File", "movie-file"),
+        ):
+            with self.subTest(link):
+                doc = self.doc(link, label, "Setup", heading, "Limits")
+                out = propose(doc, self.issue.format(label))
+                self.assertEqual(out, doc.replace(f"](#{link})", f"](#{fixed})"))
+
+    def test_no_edit_when_the_match_is_not_unique_or_not_a_plural(self):
+        for link, label, headings in (
+            ("packages-source", "packages source", ("Package Source", "Package Sources")),  # two equal matches
+            ("package-sourcing", "package sourcing", ("Package Sources",)),               # not a plural
+            ("package-source-list", "package source list", ("Package Sources",)),         # different words
+            ("pass", "pass", ("Pas",)),                                                    # -ss is not a plural
+            ("build-matrices", "build matrices", ("Build Matrix",)),                       # irregular: out of scope
+        ):
+            with self.subTest(link):
+                doc = self.doc(link, label, "Setup", *headings)
+                self.assertIsNone(propose(doc, self.issue.format(label)))
+
+    def test_a_working_link_is_left_alone(self):
+        doc = self.doc("package-sources", "package sources", "Package Source", "Package Sources")
+        self.assertIsNone(propose(doc, self.issue.format("package sources")))
+
+    def test_a_broken_copy_follows_its_working_copy_with_the_same_label(self):
+        """The real 8 Dec cases: each guide also had a working link with the same label, so the issue named two
+        links and nothing was changed. The working copy names the section; the broken copy is repaired to it
+        only when every working copy agrees and the broken address is a near match of that section."""
+        doc = (
+            "# Guide\n\nPick a [release channel](#release-channel) first.\n\n"
+            "## Release Channels\n\nStable and beta.\n\n## Limits\n\nSee the [Release Channel](#release-channels) list.\n"
+        )
+        q = self.issue.format("release channel")
+        fixed = doc.replace("](#release-channel) first", "](#release-channels) first")
+        self.assertEqual(propose(doc, q), fixed)
+        self.assertIn("[Release Channel](#release-channels) list", fixed, "the working copy is untouched")
+        for label, text in (
+            ("working copies disagree", doc + "\nOr the [release channel](#limits) table.\n"),
+            ("not a near match", doc.replace("](#release-channel) first", "](#channels-overview) first")),
+            ("labels differ, neither near", doc.replace("[Release Channel](#release-channels)", "[channels](#release-channels)")
+                                               .replace("[release channel](#release-channel) first", "[channel list](#release-chanel) first")),
+        ):
+            with self.subTest(label):
+                self.assertIsNone(propose(text, q if "list" not in text else self.issue.format("channel list")))

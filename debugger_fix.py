@@ -447,10 +447,31 @@ def _repeated_text(lines, indices):
     return [a + 1, end], "".join(lines[:b] + lines[end:])
 
 
+def _plural(word, other):
+    """True when other is a regular English plural of word: -s, -es after s/x/z/ch/sh, consonant+y to -ies."""
+    if len(word) < 3:
+        return False
+    if word.endswith("y") and word[-2] not in "aeiou":
+        return other == word[:-1] + "ies"
+    if word.endswith(("s", "x", "z", "ch", "sh")):
+        return other == word + "es"
+    return other == word + "s"
+
+
+def _inflected(words, parts):
+    """Same words in the same order, at least one differing only by a regular plural."""
+    return (
+        len(words) == len(parts)
+        and words != parts
+        and all(a == b or _plural(a, b) or _plural(b, a) for a, b in zip(words, parts))
+    )
+
+
 def _near_anchor(targets, label, broken):
     compact = unquote(broken).lower().replace("-", "")
     title = re.sub(r"^(?:read|see|view|open)-", "", label)
     tokens = broken.lower().split("-")
+    spoken = unquote(broken).lower().split("-")
     matches = []
     for key in targets:
         parts = key.split("-")
@@ -461,6 +482,9 @@ def _near_anchor(targets, label, broken):
             or title.replace("the-", "") == key.replace("the-", "")
             or min(len(tokens), len(parts)) >= 5
             and tokens[:4] == parts[:4]
+            # 8 Dec 2026 blind set: #package-source for "Package Sources". Unique match only (below).
+            or _inflected(spoken, parts)
+            or _inflected(title.split("-"), parts)
         ):
             matches.append(key)
     return matches[0] if len(matches) == 1 else label
@@ -592,6 +616,24 @@ def _navigation(lines, indices, issue, ask=None):
     ):
         return [], None
     suspects = sorted({i + 1 for i, _ in hits})
+    # 8 Dec 2026 blind set: a broken copy of a link beside a working copy with the same label. The working copies
+    # name the section; repair the broken copy only if they all agree and its address is a near match of it.
+    broken_hits = [(i, m) for i, m in hits if unquote(m[2]) not in targets]
+    working = {unquote(m[2]) for _, m in hits if unquote(m[2]) in targets}
+    if (
+        named
+        and broken_hits
+        and len(working) == 1
+        and len({m[2] for _, m in broken_hits}) == 1
+        and len({m[1].casefold() for _, m in hits}) == 1
+    ):
+        (dest,) = working
+        # The broken address itself must be near; a shared label alone is not evidence here.
+        words = unquote(broken_hits[0][1][2]).lower()
+        if words.replace("-", "") == dest.replace("-", "") or _inflected(words.split("-"), dest.split("-")):
+            for i, m in reversed(broken_hits):
+                lines[i] = lines[i][: m.start(2)] + dest + lines[i][m.end(2) :]
+            return suspects, "".join(lines)
     if len({m.groups() for _, m in hits}) != 1:
         return suspects, None
     label, broken = hits[0][1].groups()
