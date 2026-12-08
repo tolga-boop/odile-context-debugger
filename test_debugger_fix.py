@@ -1039,3 +1039,40 @@ class InflectedAnchors(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.assertIsNone(propose(text, q if "list" not in text else self.issue.format("channel list")))
+
+
+class UnclosedFinalFence(unittest.TestCase):
+    """8 Dec 2026, second unseen set: a quickstart whose last example was never closed (the maintainer appended the
+    fence). The last block is closed at the end only when its opener names a language and nothing after it reads like
+    prose; a bare opener or a prose tail means the missing fence is earlier, so the lines are reported, not edited."""
+
+    q = "The page formatting breaks at the end: everything after the last example shows up as code."
+    head = "# Client\n\nSend a request:\n\n```python\n>>> client.get('/a')\n<Response [200]>\n```\n\nWith a token:\n\n"
+
+    def test_the_last_block_is_closed_at_the_end(self):
+        for tail, fixed in (
+            ("```python\n>>> client.get('/b', auth=token)\n<Response [200]>\n", "```python\n>>> client.get('/b', auth=token)\n<Response [200]>\n```\n"),
+            ("```bash\n# install first\npip install client\n\n", "```bash\n# install first\npip install client\n```\n\n"),
+            ("~~~~toml\n[tool.client]\ntimeout = 5", "~~~~toml\n[tool.client]\ntimeout = 5\n~~~~\n"),
+        ):
+            with self.subTest(tail[:8]):
+                self.assertEqual(propose(self.head + tail, self.q), self.head + fixed)
+        crlf = (self.head + "```python\n>>> client.get('/b')\n").replace("\n", "\r\n")
+        self.assertEqual(propose(crlf, self.q), crlf + "```\r\n")
+
+    def test_no_edit_when_the_closing_point_is_not_unique_or_not_asked(self):
+        from debugger_fix import suspect_lines
+
+        bare = self.head + "```\nclient.close()\n"
+        prose = self.head + "```python\n>>> client.get('/b')\n\nThis sends the request again with the stored token.\n"
+        for label, doc, q in (
+            ("bare opener", bare, self.q),
+            ("prose after the code", prose, self.q),
+            ("balanced", self.head + "```python\n>>> client.get('/b')\n```\n", self.q),
+            ("not about formatting", self.head + "```python\n>>> client.get('/b')\n", "The token link is broken."),
+        ):
+            with self.subTest(label):
+                self.assertIsNone(propose(doc, q))
+        n = (self.head + "```").count("\n") + 1
+        self.assertIn(n, suspect_lines(bare, self.q), "the open fence is reported")
+        self.assertIn(n, suspect_lines(prose, self.q))

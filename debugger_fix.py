@@ -246,6 +246,57 @@ def _syntax(lines, start, issue):
     return "".join(lines)
 
 
+_FENCE_ISSUE = re.compile(
+    r"fence|code block|markdown|formatting|render|shows? up as code|displayed as code", re.IGNORECASE
+)
+
+
+def _open_fence(lines, start):
+    """(line index, marker, info) of a code block still open at the end, read the way _prose reads fences."""
+    fence, comment = None, False
+    for i in range(start, len(lines)):
+        s = lines[i].strip()
+        if fence:
+            if s.startswith(fence[1]) and not s.strip(fence[1][0]):
+                fence = None
+        elif comment or "<!--" in s:
+            comment = "-->" not in s
+        elif m := re.match(r"`{3,}|~{3,}", s):
+            fence = (i, m[0], s[m.end() :].strip())
+    return fence
+
+
+def _prose_line(s):
+    s = s.rstrip("\r\n")
+    return (
+        s[:1].isupper()
+        and len(s.split()) >= 6
+        and s.rstrip()[-1:] in ".:!?"
+        and not re.search(r"[=(){}\[\]<>;`$|]|>>>", s)
+    )
+
+
+def _unclosed_fence(lines, start, issue):
+    """Close the last code block when it is left open at the end of the document (8 Dec 2026, a quickstart).
+
+    Only when the opener names a language and nothing after it reads like prose: a bare opener or a prose tail
+    means the missing fence is earlier, where the right closing point is not unique."""
+    if not _FENCE_ISSUE.search(issue) or not (found := _open_fence(lines, start)):
+        return None
+    i, marker, info = found
+    if not info or any(_prose_line(s) for s in lines[i + 1 :]):
+        return None
+    last = max((k for k in range(i + 1, len(lines)) if lines[k].strip()), default=i)
+    if last == i:
+        return None
+    eol = "\r\n" if lines[i].endswith("\r\n") else "\n"
+    out = list(lines)
+    if not out[last].endswith(("\n", "\r")):
+        out[last] += eol
+    out.insert(last + 1, lines[i][: len(lines[i]) - len(lines[i].lstrip())] + marker + eol)
+    return "".join(out)
+
+
 def _stale_path(lines, indices, issue):
     refs = [
         (i, m[1])
@@ -693,6 +744,8 @@ def suspect_lines(document, issue, limit=12, *, reference=""):
     lines, start = _body(document)
     if edit := propose(document, issue, reference=reference):
         return _changes(lines, edit)[:limit]
+    if _FENCE_ISSUE.search(issue) and (found := _open_fence(lines, start)):
+        return [found[0] + 1, len(lines)][:limit]
     blocks = []
     indices = list(_prose(lines, start, blocks))
     scope = _example_scope(issue)
@@ -1213,6 +1266,8 @@ def propose(document, issue, *, reference=""):
     lines, start = _body(document)
     if syntax := _syntax(lines, start, issue):
         return syntax
+    if fence := _unclosed_fence(lines, start, issue):
+        return fence
     if re.search(r"front ?matter|metadata|yaml", issue, re.IGNORECASE):
         return None
     blocks = []
