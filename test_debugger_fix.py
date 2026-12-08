@@ -673,3 +673,126 @@ class EvidenceInExamples(unittest.TestCase):
             propose(doc, "The Python link in the table is missing."),
             doc.replace("#older", "#python"),
         )
+
+
+class ReferenceChecks(unittest.TestCase):
+    paths = (
+        "## Bundled examples\n```sh\nbatch ./samples/ -v\n```\n"
+        "```\n2 examples in ./samples/\n[1/2] alpha\n[2/2] beta\n```\n"
+        "## Compare output\n```bash\nsingle ./missing/item/ -f json -o one.json\n"
+        "batch ./missing/ -o many.json\n```\n"
+    )
+    path_issue = "The command input paths under Compare output are missing. Use the built-in samples."
+    manifest = "samples/alpha/demo.md\nsamples/beta/demo.md\n"
+
+    def test_paired_example_requires_real_files_and_ordered_sample(self):
+        from debugger_fix import assisted
+
+        doc = self.paths.replace("\n", "\r\n")
+        out = doc.replace("./missing/item/", "./samples/alpha/").replace(
+            "./missing/", "./samples/"
+        )
+        ref = self.manifest
+        self.assertIsNone(propose(doc, self.path_issue))
+        self.assertEqual(propose(doc, self.path_issue, reference=ref), out)
+        self.assertEqual(
+            assisted(
+                doc,
+                self.path_issue,
+                lambda *_: self.fail("private reference"),
+                reference=ref,
+            ),
+            out,
+        )
+        r = diagnose(doc, self.path_issue, lambda s: {"match": s == out}, reference=ref)
+        self.assertEqual(r["lines"], [12, 13])
+        self.assertEqual(
+            [t["tests"]["match"] for t in r["runs"]], [False, False, True, False, True]
+        )
+        for sample, names in (
+            (out, ref),
+            (doc, ref + "missing/extra.md\n"),
+            (doc, ref.replace("alpha", "gamma")),
+            (doc.replace("batch ./samples/", "other ./samples/"), ref),
+            (doc.replace("./samples/", "./../samples/"), ref),
+            (doc + doc, ref),
+            (doc.replace("[1/2] alpha", "[1/2] ../alpha"), ref),
+            (doc.replace("[2/2] beta", "[1/2] beta"), ref),
+            (doc.replace("single ", "single $(cat x) "), ref),
+            (doc.replace("one.json", "one.json;rm"), ref),
+            (doc.replace("single ./", "single --output ./"), ref),
+            (
+                doc.replace(
+                    "2 examples in ./samples/", "2 examples in ../other/./samples/"
+                ),
+                ref,
+            ),
+            (
+                doc.replace("2 examples in ./samples/", "2 examples in ./samples/old/"),
+                ref,
+            ),
+            (doc, ref + "./missing/exists.txt\n"),
+            (doc, ref.replace("alpha/demo.md", "alpha/../demo.md")),
+            (doc.replace("./missing/item/", "./other/item/"), ref),
+        ):
+            with self.subTest(sample=sample[:110], names=names):
+                self.assertIsNone(propose(sample, self.path_issue, reference=names))
+
+    def test_cli_row_requires_agreeing_peers_and_local_evidence(self):
+        from debugger_fix import suspect_lines
+
+        q = "Please fill the CLI row missing from the provider table."
+
+        def row(name):
+            return f"| `{name}_cli` | no key, local login | local `{name}` binary | {name.title()} runtime default or `APP_MODEL` |\n"
+
+        doc = (
+            "| Provider (`APP_DRIVER`) | Auth | Command | Model |\n|---|---|---|---|\n"
+            + row("red")
+            + row("blue")
+            + "\n| `APP_DRIVER` | `green_cli`, `blue_cli`, `red_cli`. |\n"
+        )
+        ref = (
+            '"""Activated with APP_DRIVER=green_cli. Uses the default model. Set APP_MODEL to override."""\n'
+            'class GreenCLI:\n    """No API key. Uses the local green login."""\n    BINARY_NAME = "green"\n'
+        )
+        out = doc.replace(row("blue"), row("blue") + row("green"))
+        self.assertIsNone(propose(doc, q))
+        self.assertEqual(propose(doc, q, reference=ref), out)
+        self.assertEqual(suspect_lines(doc, q, reference=ref), [5])
+        self.assertEqual(
+            diagnose(doc, q, lambda s: {"row": s == out}, reference=ref)["lines"], [5]
+        )
+        for text, evidence in (
+            (out, ref),
+            (doc, ref.replace("No API key", "Needs an API key")),
+            (doc, ref.replace("APP_MODEL", "OTHER_MODEL")),
+            (doc, ref.replace("APP_MODEL", "APP_MODEL_BACKUP")),
+            (doc, ref.replace("green_cli", "green_cli_disabled")),
+            (doc, ref.replace("Uses the local", "Does not use the local")),
+            (
+                doc,
+                ref.replace("BINARY_NAME =", 'BINARY_NAME: str = "other"\n    PIN ='),
+            ),
+            (doc.replace("no key, local login", "local login plus paid token"), ref),
+            (doc.replace("runtime default", "runtime charges $20"), ref),
+            (doc.replace("local `", "remote `"), ref),
+            (doc, ref.replace("default model", "default model is unsupported")),
+            (doc.replace(row("blue"), row("blue") + row("blue")), ref),
+            (doc, ref.replace("APP_DRIVER", "APP_DEBUG")),
+            (doc, ref.replace('"green"', '"other"')),
+            (doc, ref.replace("default model", "fixed model")),
+            (doc, ref.replace("green login", "red login")),
+            (doc, ref.replace("BINARY_NAME", "BAD_NAME")),
+            (doc.replace("Blue runtime", "Other runtime"), ref),
+            (doc + doc, ref),
+            (doc, ref + 'BINARY_NAME = "red"\n'),
+            (doc, ref + "bad syntax !"),
+        ):
+            with self.subTest(label=text[65:145], ref=evidence[:120]):
+                self.assertIsNone(propose(text, q, reference=evidence))
+        self.assertIsNone(
+            propose(
+                doc, "Do not change the missing CLI provider table row.", reference=ref
+            )
+        )

@@ -640,16 +640,16 @@ def _changes(lines, edit):
     diff = SequenceMatcher(None, lines, edit.splitlines(True), autojunk=False)
     return [
         i + 1
-        for op, a, b, _, _ in diff.get_opcodes()
+        for op, a, b, c, d in diff.get_opcodes()
         if op != "equal"
-        for i in range(a, b)
+        for i in (range(c, d) if op == "insert" else range(a, b))
     ]
 
 
-def suspect_lines(document, issue, limit=12):
+def suspect_lines(document, issue, limit=12, *, reference=""):
     """Report conflicts for review without blanking headers or table rows."""
     lines, start = _body(document)
-    if edit := propose(document, issue):
+    if edit := propose(document, issue, reference=reference):
         return _changes(lines, edit)[:limit]
     blocks = []
     indices = list(_prose(lines, start, blocks))
@@ -657,28 +657,15 @@ def suspect_lines(document, issue, limit=12):
     if scope == "table":
         suspects, _ = _table_evidence(lines, indices, issue)
         if not suspects and "missing" in issue.lower():
-            suspects = _missing_row(lines, indices, issue)
+            gap = _missing_row(lines, indices, issue)
+            if gap:
+                suspects = [gap[0] + 1, gap[2] + 1]
         if suspects:
             return suspects[:limit]
     if scope == "paths":
-        headings = [i for i in indices if lines[i].startswith("#")]
-        targets = [
-            i
-            for i in headings
-            if lines[i].lstrip("#").strip().casefold() in issue.casefold()
-        ]
-        if len(targets) == 1:
-            end = next((i for i in headings if i > targets[0]), len(lines))
-            hits = [
-                i + 1
-                for a, b, lang in blocks
-                if targets[0] < a < end and lang in ("sh", "bash", "zsh", "shell")
-                for i in range(a, b)
-                if not lines[i].lstrip().startswith("#")
-                and re.search(r"\s\./\S+", lines[i])
-            ]
-            if hits:
-                return hits[:limit]
+        hits = _command_lines(lines, indices, blocks, issue)
+        if hits:
+            return [i + 1 for i in hits[:limit]]
     suspects, _ = _navigation(lines, indices, issue)
     return suspects[:limit] if suspects else ranked_lines(document, issue, limit)
 
@@ -762,6 +749,152 @@ def _example_scope(issue):
         return "paths"
 
 
+def _command_lines(lines, indices, blocks, issue):
+    headings = [i for i in indices if lines[i].startswith("#")]
+    targets = [
+        i
+        for i in headings
+        if lines[i].lstrip("#").strip().casefold() in issue.casefold()
+    ]
+    if len(targets) != 1:
+        return []
+    end = next((i for i in headings if i > targets[0]), len(lines))
+    return [
+        i
+        for a, b, lang in blocks
+        if targets[0] < a < end and lang in ("sh", "bash", "zsh", "shell")
+        for i in range(a, b)
+        if not lines[i].lstrip().startswith("#") and re.search(r"\s\./\S+", lines[i])
+    ]
+
+
+def _sample_paths(lines, indices, blocks, issue, manifest):
+    """Pair a single-item command with a batch command and a tracked example."""
+    ids = _command_lines(lines, indices, blocks, issue)
+    if len(ids) != 2 or not re.search(
+        r"\b(samples?|fixtures?|built-in)\b", issue, re.IGNORECASE
+    ):
+        return None
+    single, batch = ids
+    if not any(a <= single < batch < b for a, b, _ in blocks):
+        return None
+    path = r"\./(?:[A-Za-z0-9_][\w-]*/)+"
+    cmd = re.compile(
+        rf"([a-zA-Z][\w.-]*(?: +(?:-m +)?[\w.]+)* +)({path})(?: +[-\w.]+)*\s*$"
+    )
+    one, many = cmd.fullmatch(lines[single]), cmd.fullmatch(lines[batch])
+    if not one or not many or not one[2].startswith(many[2]) or one[2] == many[2]:
+        return None
+    files = {f.removeprefix("./") for f in manifest.splitlines()}
+    if any(".." in f.split("/") or f.startswith("/") for f in files):
+        return None
+    if any(f.startswith(many[2][2:]) for f in files):
+        return None
+    roots = {
+        m[2]
+        for a, b, lang in blocks
+        if lang in ("sh", "bash", "zsh", "shell")
+        for s in lines[a:b]
+        if (m := cmd.fullmatch(s)) and m[1] == many[1] and m[2] != many[2]
+    }
+    choices = set()
+    for a, b, lang in blocks:
+        if lang not in ("", "text", "console"):
+            continue
+        output = "".join(lines[a:b])
+        for root in roots:
+            if root.rstrip("/") not in {word.rstrip("/") for word in output.split()}:
+                continue
+            for name in re.findall(r"(?m)^[ \t]*\[1/\d+\] +([\w-]+)(?=\s|$)", output):
+                member = root + name + "/"
+                if any(f.startswith(member[2:]) for f in files):
+                    choices.add((root, member))
+    if len(choices) != 1:
+        return None
+    root, member = choices.pop()
+    lines[single] = lines[single].replace(one[2], member, 1)
+    lines[batch] = lines[batch].replace(many[2], root, 1)
+    return "".join(lines)
+
+
+def _cli_row(lines, gap, reference):
+    """Require two matching rows and independent source evidence for every field."""
+    import ast
+
+    start, end, _, key, option = gap
+    if not re.fullmatch(r"[a-z][a-z0-9-]*_cli", option) or len(reference) > 65536:
+        return None
+    binary = option.removesuffix("_cli")
+    try:
+        module = ast.parse(reference)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    description = " ".join((ast.get_docstring(module) or "").replace("`", "").split())
+    if (
+        not re.search(rf"\b{key}={option}\b", description)
+        or not re.search(r"\bdefault model[.;,]", description.lower())
+        or re.search(
+            r"\b(?:disabled|unsupported|never|not|deprecated)\b", description.lower()
+        )
+    ):
+        return None
+    classes = [c for c in module.body if isinstance(c, ast.ClassDef)]
+    if len(classes) != 1:
+        return None
+    auth = (ast.get_docstring(classes[0]) or "").lower().replace("`", "")
+    if (
+        "no api key" not in auth
+        or f"local {binary} login" not in auth
+        or re.search(r"\b(?:not|never|except|unless)\b", auth)
+    ):
+        return None
+    names = [
+        n.value
+        for n in ast.walk(module)
+        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+        and any(
+            isinstance(t, ast.Name) and t.id == "BINARY_NAME"
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+        )
+    ]
+    if not names or any(
+        not isinstance(n, ast.Constant) or n.value != binary for n in names
+    ):
+        return None
+    peers = {}
+    for line in lines[start + 2 : end]:
+        m = re.match(r"^\| *`([a-z][a-z0-9-]*)_cli` *\|", line)
+        if not m:
+            continue
+        peer = m[1]
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if (
+            len(cells) != 4
+            or peer in peers
+            or cells[2] != f"local `{peer}` binary"
+            or not re.fullmatch(
+                r"(?:no (?:API )?key, local login|_?\(none [—-] uses local CLI auth\)_?)",
+                cells[1],
+            )
+        ):
+            return None
+        model = re.fullmatch(
+            rf"(?:local )?{peer.title()} runtime (?:default|fallback),? or `([A-Z]\w*_MODEL)`",
+            cells[3],
+        )
+        if not model or not re.search(rf"\b{model[1]} to override\b", description):
+            return None
+        peers[peer] = (
+            line.replace(f"`{peer}_cli`", f"`{option}`")
+            .replace(f"`{peer}`", f"`{binary}`")
+            .replace(peer.title(), binary.title())
+        )
+    if len(peers) < 2 or len(set(peers.values())) != 1:
+        return None
+    lines.insert(end, next(iter(peers.values())))
+    return "".join(lines)
+
+
 def _missing_row(lines, indices, issue):
     """Locate a table and an option list sharing the same key. Do not infer missing cells."""
     hits = []
@@ -785,8 +918,8 @@ def _missing_row(lines, indices, issue):
             if name.strip() == "`" + key[1] + "`":
                 listed = set(re.findall(r"`([\w-]+)`", choices.split(". ", 1)[0]))
                 if names < listed and len(listed - names) == 1:
-                    hits.append([i + 1, k + 1])
-    return hits[0] if len(hits) == 1 else []
+                    hits.append((i, j, k, key[1], (listed - names).pop()))
+    return hits[0] if len(hits) == 1 else None
 
 
 def _table_evidence(lines, indices, issue):
@@ -911,7 +1044,7 @@ def _example_edit(lines, indices, issue):
     return None
 
 
-def propose(document, issue):
+def propose(document, issue, *, reference=""):
     """Preview a grounded edit without accessing the test or target answer."""
     if _blocked(issue):
         return None
@@ -929,6 +1062,12 @@ def propose(document, issue):
         r"contradict|conflict|inconsistent", issue, re.IGNORECASE
     ):
         return _table_evidence(lines, indices, issue)[1]
+    if reference and scope == "paths":
+        return _sample_paths(lines, indices, blocks, issue, reference)
+    if reference and scope == "table" and "cli" in issue.lower():
+        gap = _missing_row(lines, indices, issue)
+        if gap:
+            return _cli_row(lines, gap, reference)
     if scope:
         return None
     suspects, edit = _navigation(lines, indices, issue)
@@ -973,7 +1112,7 @@ def propose(document, issue):
     return candidate if candidate != document else None
 
 
-def diagnose(document, issue, check, limit=12, *, ask=None):
+def diagnose(document, issue, check, limit=12, *, ask=None, reference=""):
     """Fail closed on flaky checks, changed test inventories, crashes and partial fixes."""
     runs = []
 
@@ -1008,7 +1147,11 @@ def diagnose(document, issue, check, limit=12, *, ask=None):
     lines = document.splitlines(True)
 
     def candidates():
-        edit = assisted(document, issue, ask) if ask else propose(document, issue)
+        edit = (
+            assisted(document, issue, ask, reference=reference)
+            if ask
+            else propose(document, issue, reference=reference)
+        )
         if edit:
             yield "repaired", edit, _changes(lines, edit)
         if _example_scope(issue):
@@ -1031,12 +1174,14 @@ def diagnose(document, issue, check, limit=12, *, ask=None):
         if observe(document) != original or observe(candidate) != result:
             return report("inconclusive")
         return report(status, lines=ids, candidate=candidate)
-    return report("unresolved", suspects=suspect_lines(document, issue))
+    return report(
+        "unresolved", suspects=suspect_lines(document, issue, reference=reference)
+    )
 
 
-def assisted(document, issue, ask):
+def assisted(document, issue, ask, *, reference=""):
     """Use a local writer for a unique span only. Treat its output as untrusted data."""
-    direct = propose(document, issue)
+    direct = propose(document, issue, reference=reference)
     if direct is not None:
         return direct
     if (
@@ -1108,7 +1253,13 @@ if __name__ == "__main__":
         choices=["qwen", "gemma"],
         help="Use a cached 4B model for unresolved cases. Never downloads weights.",
     )
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        help="Read a tracked file list for missing paths or a provider module for a missing CLI row. Never executed or passed to the model.",
+    )
     args = parser.parse_args()
+    reference = args.reference.read_text(encoding="utf8") if args.reference else ""
     source = args.guide.read_bytes().decode("utf8")
     if args.local_model:
         import os
@@ -1132,9 +1283,11 @@ if __name__ == "__main__":
             except FileNotFoundError as exc:
                 parser.error(str(exc))
 
-        edit = assisted(source, args.issue, lambda q, n: writer()(q, n))
+        edit = assisted(
+            source, args.issue, lambda q, n: writer()(q, n), reference=reference
+        )
     else:
-        edit = propose(source, args.issue)
+        edit = propose(source, args.issue, reference=reference)
     if edit:
         print("Unverified suggestion. No files changed.")
         print(
@@ -1151,5 +1304,5 @@ if __name__ == "__main__":
     else:
         print(
             "No supported edit. Candidate lines for testing:",
-            suspect_lines(source, args.issue),
+            suspect_lines(source, args.issue, reference=reference),
         )

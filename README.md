@@ -6,9 +6,21 @@ Select **Replay a failure** to compare four recorded results for the same model 
 
 ## Check an instruction in your own guide
 
-Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. This local tool only reads the document. It previews a diff or identifies suspect lines. It can trace broken links in tables and flag conflicting copies of a section for review. It only suggests removing a repeated section if its contents match. It does not install anything, write to the guide, run project commands or download a model.
+Run `python3 debugger_fix.py guide.md "Replace --old-mode with --new-mode"` to preview a change. By default the local tool only reads the document. It previews a diff or identifies suspect lines. It can trace broken links in tables and flag conflicting copies of a section for review. It only suggests removing a repeated section if its contents match. It does not install anything, write to the guide, run project commands or download a model.
 
 For a Python syntax error, the debugger can preview a single mistaken `//` comment marker when the original example fails to parse and the corrected example parses. It never runs the example. It also checks for instructions that contradict an adjacent command and for expected findings that a rule table explicitly suppresses. When the report names a section with missing command paths, the debugger can point to those commands. For an incomplete options table, it can point to the table and the separate list of choices. Review these hints against the project before editing.
+
+For two narrow checks you can give the debugger one extra local reference from the same revision as the guide. It reads this file as text. It never imports the provider, runs the examples or passes the reference to the model.
+
+- **Missing input directories.** Supply a complete list of tracked paths relative to the project root, one per line. The guide must show a single command and a batch command in the named section, the same batch command using an example folder elsewhere, and numbered output naming the first sample. The suggested sample must exist in the list. A partial list can make a working path look missing.
+- **Missing CLI provider.** Supply the Python module for that provider. This check supports tables with two matching CLI rows and an option list with exactly one extra entry. It looks for agreeing details about the local binary, login, default model and override in the source and documentation. Unsupported layouts stay unresolved.
+
+```sh
+python3 debugger_fix.py guide.md "The command input paths under Compare output are missing. Use the built-in samples." --reference tracked-files.txt
+python3 debugger_fix.py guide.md "Fill the missing CLI row in the provider table." --reference provider.py
+```
+
+In Python pass the content as the optional `reference=` keyword to `propose`, `suspect_lines`, `assisted` or `diagnose`. The preview cannot verify that the reference is complete or came from the same revision. For an inserted row, the reported line number points to its location in the proposed document.
 
 On Apple Silicon with the MLX packages and cached snapshots specified below, you can opt into local assistance for an unresolved link.
 
