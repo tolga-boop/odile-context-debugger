@@ -1443,3 +1443,52 @@ class RepeatedEntryAndBrokenLabelSuspects(unittest.TestCase):
                             (clean, "Gamma is listed twice in the README.")):
             with self.subTest(issue[:20]):
                 self.assertEqual(suspect_lines(text, issue), ranked_lines(text, issue))
+
+
+class RulesFirstThenWriter(unittest.TestCase):
+    """9 Dec 2026: the debugger's own edit goes through prove() first and the writer is asked only when that edit is
+    not proved. Post hoc on the fresh sets 4 and 5 this kept every writer repair and added one (a rule fix that was
+    exact where the writer's differed by a final newline), with no edit on a correct page."""
+
+    doc = "# Doctor\n\nRun the checks first.\n\nAttach the output of `npm doctor\n\nThanks.\n"
+    issue = "The inline code formatting breaks in the sentence about attaching the npm doctor output."
+
+    def writer(self, answer):
+        calls = []
+
+        def write(document, issue, feedback):
+            calls.append(feedback)
+            return answer
+        return write, calls
+
+    def test_a_proved_rule_edit_needs_no_writer(self):
+        from debugger_fix import repair
+
+        write, calls = self.writer(None)
+        r = repair(self.doc, self.issue, lambda t: {"code spans close": t.count("`") % 2 == 0}, write)
+        self.assertEqual((r["status"], r["proposer"], calls), ("proved", "rules", []))
+        self.assertEqual(r["candidate"], self.doc.replace("`npm doctor\n", "`npm doctor`\n"))
+
+    def test_the_writer_is_asked_when_the_rule_edit_fails_or_there_is_none(self):
+        from debugger_fix import repair
+
+        def check(t):
+            return {"code spans close": t.count("`") % 2 == 0, "asks for json": "npm doctor --json" in t}
+        good = self.doc.replace("`npm doctor\n", "`npm doctor --json`\n")
+        write, calls = self.writer(good)
+        r = repair(self.doc, self.issue, check, write)
+        self.assertEqual((r["status"], r["proposer"], r["candidate"], calls), ("proved", "writer", good, [None]))
+        self.assertEqual(r["rules"], "unproved")
+        write, calls = self.writer(good)
+        r = repair(self.doc, "Please mention the --json flag.", check, write)
+        self.assertEqual((r["status"], r["proposer"], r["rules"]), ("proved", "writer", "no edit"))
+
+    def test_nothing_is_asked_on_a_passing_page_and_no_writer_means_rules_only(self):
+        from debugger_fix import repair
+
+        fixed = self.doc.replace("`npm doctor\n", "`npm doctor`\n")
+        write, calls = self.writer("anything")
+        r = repair(fixed, self.issue, lambda t: {"code spans close": t.count("`") % 2 == 0}, write)
+        self.assertEqual((r["status"], calls), ("already passing", []))
+        r = repair(self.doc, "Please mention the --json flag.", lambda t: {"asks for json": "--json" in t})
+        self.assertEqual((r["status"], r["proposer"]), ("unproved", None))

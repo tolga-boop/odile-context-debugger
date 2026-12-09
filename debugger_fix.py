@@ -1750,6 +1750,27 @@ def prove(document, issue, check, write, *, attempts=2):
     return report("unproved", failing=failing)
 
 
+def repair(document, issue, check, write=None, *, attempts=2):
+    """The debugger's own edit first, then the writer, each under prove() with the team's test (9 Dec 2026).
+
+    propose()'s edit is kept when proved (one attempt, no retry). The writer, if any, is asked only when that edit is
+    missing or not proved, with prove()'s usual one retry. Nothing more is asked when the original already passes or
+    does not give the same results twice. The report adds proposer ("rules", "writer" or None) and rules (what became
+    of the rule edit). Post hoc on the fresh sets 4 and 5 this kept every writer repair, added one (a rule fix that was
+    exact where the writer's differed by a final newline) and edited no correct page; development, not blind."""
+    edit = propose(document, issue)
+    rules = "no edit"
+    if edit is not None and edit != document:
+        first = prove(document, issue, check, lambda d, i, feedback: edit if feedback is None else None, attempts=1)
+        if first["status"] == "proved":
+            return dict(first, proposer="rules", rules="proved")
+        if first["status"] == "already passing" or first.get("reason") == "the original does not give the same results twice":
+            return dict(first, proposer=None, rules=first["status"])
+        rules = first["status"]
+    final = prove(document, issue, check, write or (lambda d, i, feedback: None), attempts=attempts)
+    return dict(final, proposer="writer" if write and final["status"] == "proved" else None, rules=rules)
+
+
 def assisted(document, issue, ask, *, reference=""):
     """Use a local writer for a unique span only. Treat its output as untrusted data."""
     direct = propose(document, issue, reference=reference)
