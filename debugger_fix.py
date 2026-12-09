@@ -1488,7 +1488,7 @@ def prove(document, issue, check, write, *, attempts=2):
     debugger proves it with your test").
 
     write(document, issue, feedback) returns a complete edited document or None; feedback is None first, then the
-    names of the tests the last proposal failed, and nothing else. The writer may be a model, a person or propose().
+    names of the tests that still fail (after a failing proposal or a no-change answer), and nothing else. The writer may be a model, a person or propose().
     check(text) runs the team's tests on a disposable copy and returns {stable_test_id: passed_bool}. Proved means:
     the original fails the same way twice, the proposal passes every test, the original fails again and the
     proposal passes again. Never writes files."""
@@ -1529,7 +1529,8 @@ def prove(document, issue, check, write, *, attempts=2):
             break
         if not isinstance(candidate, str) or candidate == document:
             tries.append({"proposal": None})
-            break
+            feedback = failing  # the team's test still fails: the one retry is told which tests, nothing else
+            continue
         result = observe(candidate)
         changed = _changes(lines, candidate)
         tries.append({"sha256": sha256(candidate.encode()).hexdigest(), "lines": changed, "tests": result})

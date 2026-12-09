@@ -1280,3 +1280,23 @@ class OpenBlockMidFile(unittest.TestCase):
             with self.subTest(lang):
                 doc = f"# Client\n\nRun:\n\n```{lang}\n{body}"
                 self.assertEqual(propose(doc, self.q), doc + "```\n")
+
+
+class RetryAfterNoChange(unittest.TestCase):
+    """8 Dec 2026: a writer that answers "no change" while the team's test still fails gets the one retry too, told
+    which tests fail (set 1: a link to a section that never existed, where the maintainers removed the link)."""
+
+    def test_a_no_change_answer_gets_the_failing_test_names_once(self):
+        from debugger_fix import prove
+
+        doc, good, check = ProveWithYourTest.doc, ProveWithYourTest.good, ProveWithYourTest.check
+        calls = []
+
+        def write(document, issue, feedback):
+            calls.append(feedback)
+            return None if len(calls) == 1 else good
+        r = prove(doc, "The start flag is wrong.", check, write)
+        self.assertEqual((r["status"], calls), ("proved", [None, ["starts"]]))
+        calls.clear()
+        r = prove(doc, "The start flag is wrong.", check, lambda d, i, f: calls.append(f))
+        self.assertEqual((r["status"], calls, len(r["attempts"])), ("unproved", [None, ["starts"]], 2))
