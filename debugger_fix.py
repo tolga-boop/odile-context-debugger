@@ -1678,12 +1678,76 @@ def _trim(lines, candidate, passes):
     return build(keep), trimmed
 
 
+def _proof_gap(document, candidate, issue, passes):
+    """Look for damage a syntax or count check can miss in an otherwise passing proposal."""
+    old, start = _body(document)
+    new = candidate.splitlines(True)
+    if _REPEAT_ISSUE.search(issue):
+        entry = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
+        entries = {}
+        for line in old:
+            if m := entry.match(line):
+                entries.setdefault(m[1], []).append(line)
+        remaining = Counter(new)
+        for versions in entries.values():
+            if len(versions) < 2 or all(remaining[line] for line in versions):
+                continue
+            kept = next((line for line in versions if remaining[line]), None)
+            if kept is None:
+                return "keep an entry for each duplicated link"
+            if remaining[kept] == 1:
+                for removed in set(versions) - {kept}:
+                    if not remaining[removed] and passes("".join(removed if line == kept else line for line in new)):
+                        return "the check accepts different descriptions for the same entry"
+    formatting = _TICKS_ISSUE.search(issue) and not _correction(issue)
+    if formatting and document.replace("`", "") != candidate.replace("`", ""):
+        restored = list(new)
+        if len(new) != len(old):
+            return "preserve the text when repairing inline code formatting"
+        for i, (before, after) in enumerate(zip(old, new)):
+            if before.replace("`", "") != after.replace("`", ""):
+                restored[i] = _close_inline_code(before) or before
+        if restored == old or passes("".join(restored)):
+            return "preserve the text when repairing inline code formatting"
+    if formatting:
+        for i, (before, after) in enumerate(zip(old, new)):
+            if before == after or "|" not in before or not len(_ticks(before)) % 2:
+                continue
+            # In CLI alternatives, moving the code boundary can keep parity and change which argument is quoted.
+            boundaries = re.finditer(r"(?<=\|)(?=<[^<>\s]+>)|(?<=>)`(?=\s)", before)
+            for pos in boundaries:
+                other = before[:pos.start()] + ("" if pos[0] else "`") + before[pos.end():]
+                if other != after and passes("".join(new[:i] + [other] + new[i + 1:])):
+                    return "the check accepts different code spans for the same alternatives"
+    if start and re.search(r"parse|syntax|malformed|fails? to load", issue, re.I):
+        new_lines, new_start = _body(candidate)
+        for line in old[1:start - 1]:
+            match = re.fullmatch(r"( *[\w.-]+: +)(\S.*)", line.rstrip("\r\n"))
+            if not match or line in new_lines[1:new_start - 1]:
+                continue
+            prefix, value = match.groups()
+            if ": " not in value or value.startswith(('"', "'")) or _yaml_scalar(value) is None:
+                continue
+            fields = [s[len(prefix):].rstrip("\r\n") for s in new_lines[1:new_start - 1] if s.startswith(prefix)]
+            if len(fields) == 1:
+                encoded = fields[0]
+                if encoded.startswith("'") and encoded.endswith("'") and encoded[1:-1].replace("''", "'") == value:
+                    continue
+                try:
+                    if json.loads(encoded) == value:
+                        continue
+                except ValueError:
+                    pass
+            return "preserve the original YAML field value when repairing its quoting"
+    return None
+
+
 def prove(document, issue, check, write, *, attempts=2):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
 
     write(document, issue, feedback) returns a complete edited document or None; feedback is None first, then the
-    names of the tests that still fail (after a failing proposal or a no-change answer), and nothing else. The writer may be a model, a person or propose().
+    names of failing tests or a content-preservation check that rejected an ambiguous edit. The writer may be a model, a person or propose().
     check(text) runs the team's tests on a disposable copy and returns {stable_test_id: passed_bool}. Proved means:
     the original fails the same way twice, the proposal passes every test, the original fails again and the
     proposal passes again. Never writes files."""
@@ -1742,6 +1806,11 @@ def prove(document, issue, check, write, *, attempts=2):
                 candidate, result = trimmed_text, observe(trimmed_text)
                 if not result or result.keys() != original.keys() or not all(result.values()):
                     return report("inconclusive", reason="the trimmed proposal did not pass again")
+            gap = _proof_gap(document, candidate, issue, passes)
+            if gap:
+                tries[-1]["reason"] = gap
+                feedback = [gap]
+                continue
             if observe(document) != original or observe(candidate) != result:
                 return report("inconclusive", reason="undo or reapply did not repeat the results")
             return report("proved", candidate=candidate, lines=_changes(lines, candidate), fixed=failing,
