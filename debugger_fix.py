@@ -910,6 +910,52 @@ def _unparsed_examples(lines, blocks, issue):
             found.append((-len(_words(head) & query), begin + n))
     return [line for _, line in sorted(found)]
 
+
+_REPEAT_ISSUE = re.compile(r"\btwice\b|\bduplicat\w*|\brepeated\b|\bmore than once\b|\b(?:two|2) times\b", re.IGNORECASE)
+
+
+def _repeated_entries(lines, indices, issue):
+    """For a complaint that something is listed twice: the later copy of each repeated prose line that shares a word
+    with what the complaint names (the repeat a reader meets), most shared words first (8 Dec 2026, set 3: such
+    complaints were word-ranked). When a line that appears once shares at least two more of the complaint's words
+    than every repeated line, the named text no longer repeats (a fixed page) and nothing is reported here."""
+    if not _REPEAT_ISSUE.search(issue):
+        return []
+    seen, later = set(), []
+    for i in indices:
+        s = lines[i].strip()
+        if len(s) <= 30 or len(s.split()) < 4 or s.startswith(("|", "#", "<!--")):
+            continue
+        if s in seen:
+            later.append(i)
+        seen.add(s)
+    query = _words(issue) - _words("listed twice appears appear repeated duplicate duplicated duplicates readme list "
+                                   "entry entries item items once more than times two one")
+    count = Counter(lines[i].strip() for i in indices)
+    best_single = max((len(_words(lines[i]) & query) for i in indices if count[lines[i].strip()] == 1), default=0)
+    named = [(len(_words(lines[i]) & query), i) for i in later]
+    if best_single >= max((n for n, _ in named), default=0) + 2:
+        return []  # a line that appears once fits clearly better: the named text no longer repeats, rank as before
+    return [i + 1 for n, i in sorted(named, key=lambda x: (-x[0], x[1])) if n]
+
+
+def _broken_label_lines(lines, indices, issue):
+    """For a complaint about a link it names in quotes: lines where that label is written as a link with broken syntax
+    (8 Dec 2026, set 3: "[package sources](#package-sources]" is no link, so the label was never matched)."""
+    if not re.search(r"\blink", issue, re.IGNORECASE):
+        return []
+    labels = {re.sub(r"\s+", " ", a or b).strip().lower() for a, b in re.findall(r"“([^”]{1,80})”|\"([^\"]{1,80})\"", issue)}
+    hits = []
+    for i in indices:
+        s = re.sub(r"\s+", " ", lines[i]).lower()
+        for label in labels:
+            k = s.find("[" + label + "]")
+            after = s[k + len(label) + 2 :] if k >= 0 else ""
+            if k >= 0 and not re.match(r"\(\S*\)", after) and not after.startswith("["):
+                hits.append(i + 1)
+                break
+    return hits
+
 def suspect_lines(document, issue, limit=12, *, reference=""):
     """Report conflicts for review without blanking headers or table rows."""
     lines, start = _body(document)
@@ -921,6 +967,8 @@ def suspect_lines(document, issue, limit=12, *, reference=""):
     indices = list(_prose(lines, start, blocks))
     if parsed := _unparsed_examples(lines, blocks, issue):
         return parsed[:limit]
+    if found := _repeated_entries(lines, indices, issue) or _broken_label_lines(lines, indices, issue):
+        return found[:limit]
     scope = _example_scope(issue)
     if scope == "table":
         suspects, _ = _table_evidence(lines, indices, issue)

@@ -1391,3 +1391,55 @@ class UnparsedExampleSuspects(unittest.TestCase):
         self.assertNotIn(13, suspect_lines(good, issue)[:1])
         self.assertEqual(suspect_lines(bad, "The Settings section should mention the restart."),
                          suspect_lines(bad.replace('"demo\n', '"demo"\n'), "The Settings section should mention the restart."))
+
+
+class RepeatedEntryAndBrokenLabelSuspects(unittest.TestCase):
+    """8 Dec 2026, set 3 locating misses: "listed twice" complaints were word-ranked although the repeated lines are
+    findable (the later copy is the repeat a reader meets), and a link whose label the complaint quotes was missed
+    because its syntax was broken ("[package sources](#package-sources]")."""
+
+    tools = ["- **[Alpha](https://a.example)** - Syncs the calendar with the team board every hour.",
+             "- **[Beta](https://b.example)** - Exports invoices to a spreadsheet for the accountant.",
+             "- **[Gamma](https://c.example)** - Sends a weekly summary of open support tickets."]
+
+    def test_the_later_copy_of_the_named_entry_comes_first(self):
+        from debugger_fix import suspect_lines
+
+        body = ["# Tools", "", "Our list of community tools:", ""] + self.tools + ["", "## More", ""] + self.tools[1:2] + \
+               ["", "## Old", ""] + self.tools[2:3] + ["", "Thanks to everyone who sent one."]
+        doc = "\n".join(body) + "\n"
+        self.assertEqual(suspect_lines(doc, "Gamma is listed twice in the README.")[:1], [15])
+        self.assertEqual(suspect_lines(doc, "Beta appears twice in the list.")[:1], [11])
+        from debugger_fix import ranked_lines
+
+        self.assertEqual(suspect_lines(doc, "Alpha is listed twice."), ranked_lines(doc, "Alpha is listed twice."))
+
+    def test_a_page_where_the_named_entry_no_longer_repeats(self):
+        from debugger_fix import ranked_lines, suspect_lines
+
+        beta = "- Beta exports the calendar to a spreadsheet for the accountant every week."
+        doc = "\n".join(["# Tools", "", "- Alpha syncs the shared calendar with the team board every hour.", beta, "",
+                          "## More", "", beta, "", "End of the list."]) + "\n"
+        issue = "The Alpha calendar board entry is listed twice."
+        self.assertEqual(suspect_lines(doc, issue), ranked_lines(doc, issue))
+
+    def test_a_quoted_label_with_broken_link_syntax(self):
+        from debugger_fix import suspect_lines
+
+        doc = ("# Sources\n\nPackage sources are configured per project.\n\nAdd package sources with the CLI; package "
+               "sources are checked in order.\n\nThe paragraph about configuring sources: unlike other tools,\n"
+               "[package sources](#package-sources]. Only one primary source is allowed.\n\n## Package sources\n\n"
+               "Package sources can be primary or supplemental package sources.\n")
+        issue = "The “package sources” link in the paragraph about configuring sources is not rendered as a link."
+        self.assertEqual(suspect_lines(doc, issue)[:1], [8])
+
+    def test_other_complaints_are_ranked_as_before(self):
+        from debugger_fix import ranked_lines, suspect_lines
+
+        body = ["# Tools", ""] + self.tools + ["", "## More", ""] + self.tools[:1] + ["", "End of the list."]
+        doc = "\n".join(body) + "\n"
+        clean = "\n".join(["# Tools", ""] + self.tools + ["", "## More", "", "End of the list."]) + "\n"
+        for text, issue in ((doc, "The Alpha description should say how often it syncs."),
+                            (clean, "Gamma is listed twice in the README.")):
+            with self.subTest(issue[:20]):
+                self.assertEqual(suspect_lines(text, issue), ranked_lines(text, issue))
