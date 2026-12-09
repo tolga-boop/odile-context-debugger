@@ -858,6 +858,58 @@ def _changes(lines, edit):
     ]
 
 
+
+_PARSE_ISSUE = re.compile(
+    r"\b(?:does not|doesn.t|won.t|cannot|can.t|fails? to|failed to)\s+(?:parse|load)\b|\bsyntax error|\bparse error"
+    r"|\binvalid (?:toml|json|python)\b",
+    re.IGNORECASE,
+)
+_PARSE_NAMES = {"toml": ("toml",), "json": ("json",), "python": ("python", "py", "python3")}
+
+
+def _parse_error_line(lang, text):
+    """1-based line of the first parse error in an example, None when it parses. Parsing only, nothing is run."""
+    import ast
+    import json
+    import textwrap
+    import tomllib
+
+    try:
+        if lang == "toml":
+            tomllib.loads(text)
+        elif lang == "json":  # a fragment that starts with a key is read as the inside of an object
+            json.loads("{" + text + "}" if text.lstrip().startswith('"') else text)
+        else:
+            ast.parse(textwrap.dedent(text))
+    except SyntaxError as e:
+        return e.lineno or 1
+    except ValueError as e:  # JSONDecodeError and TOMLDecodeError
+        if getattr(e, "lineno", None):
+            return e.lineno
+        m = re.search(r"line (\d+)", str(e))
+        return int(m[1]) if m else 1
+    return None
+
+
+def _unparsed_examples(lines, blocks, issue):
+    """Error lines of the examples in the one language a "does not parse" complaint names, best heading match first
+    (8 Dec 2026, gate G3: word ranking put a TOML example's broken line 6 lines off; a free checker parses it)."""
+    if not _PARSE_ISSUE.search(issue):
+        return []
+    langs = [lang for lang in _PARSE_NAMES if re.search(rf"\b{lang}\b", issue, re.IGNORECASE)]
+    if len(langs) != 1:
+        return []
+    query, found = _words(issue), []
+    for begin, end, info in blocks:
+        text = "".join(lines[begin:end])
+        if (info.split() or [""])[0] not in _PARSE_NAMES[langs[0]] or text.lstrip().startswith(">>>"):
+            continue
+        n = _parse_error_line(langs[0], text)
+        if n is not None:
+            head = next((lines[i] for i in range(begin - 2, -1, -1) if lines[i].lstrip().startswith("#")), "")
+            found.append((-len(_words(head) & query), begin + n))
+    return [line for _, line in sorted(found)]
+
 def suspect_lines(document, issue, limit=12, *, reference=""):
     """Report conflicts for review without blanking headers or table rows."""
     lines, start = _body(document)
@@ -867,6 +919,8 @@ def suspect_lines(document, issue, limit=12, *, reference=""):
         return [found[0] + 1, len(lines)][:limit]
     blocks = []
     indices = list(_prose(lines, start, blocks))
+    if parsed := _unparsed_examples(lines, blocks, issue):
+        return parsed[:limit]
     scope = _example_scope(issue)
     if scope == "table":
         suspects, _ = _table_evidence(lines, indices, issue)

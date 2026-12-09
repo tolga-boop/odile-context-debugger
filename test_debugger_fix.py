@@ -1350,3 +1350,44 @@ class UnclosedInlineCode(unittest.TestCase):
         self.assertEqual(propose(doc, self.q.format("stopping the worker")), doc.replace(two, two + "`"))
         self.assertIsNone(propose(doc, self.q.format("the release notes")))
         self.assertIsNone(propose(doc, "Explain what the worker does at startup."))
+
+
+class UnparsedExampleSuspects(unittest.TestCase):
+    """8 Dec 2026, gate G3: a complaint that an example does not parse was located by word ranking, 6 lines off (set 2,
+    a TOML example missing a quote), where a free checker parses the block and flags the error line. The examples of
+    the named language are parsed (tomllib, json, ast: nothing is run) and their error lines are reported first."""
+
+    def doc(self, lang, body):
+        return ("# Guide\n\n## Install\n\nRun the installer.\n\n## Settings\n\nUse a table like this one:\n\n```"
+                + lang + "\n" + body + "\n```\n\nThen restart the service and check the log for errors.\n")
+
+    def test_the_parse_error_line_comes_first(self):
+        from debugger_fix import suspect_lines
+
+        for lang, body, line in (
+            ("toml", '[tool.app]\nname = "demo"\nmarkers = "python == \'C', 14),
+            ("json", '{\n  "name": "demo",\n  "port": 80,,\n  "debug": true\n}', 14),
+            ("python", "import app\n\napp.run(port=80\n", 14),
+        ):
+            with self.subTest(lang):
+                issue = f"The {lang.upper() if lang != 'python' else 'Python'} example in the Settings section does not parse."
+                got = suspect_lines(self.doc(lang, body), issue)
+                self.assertTrue(got and abs(got[0] - line) <= 1, (lang, got))
+
+    def test_a_json_fragment_is_read_as_the_inside_of_an_object(self):
+        from debugger_fix import suspect_lines
+
+        frag = '"servers": {\n  "git": {"command": "uvx"}\n}'
+        doc = self.doc("json", frag) + "\n## Docker\n\n```json\n" + frag.replace('"uvx"}', '"uvx"\n  "args": []}') + "\n```\n"
+        got = suspect_lines(doc, "The JSON configuration example does not parse.")
+        self.assertEqual(got, [24])  # the valid fragment at line 12 is not reported
+
+    def test_no_change_when_the_examples_parse_or_parsing_is_not_the_complaint(self):
+        from debugger_fix import suspect_lines
+
+        good = self.doc("toml", '[tool.app]\nname = "demo"')
+        bad = self.doc("toml", '[tool.app]\nname = "demo')
+        issue = "The TOML example in the Settings section does not parse."
+        self.assertNotIn(13, suspect_lines(good, issue)[:1])
+        self.assertEqual(suspect_lines(bad, "The Settings section should mention the restart."),
+                         suspect_lines(bad.replace('"demo\n', '"demo"\n'), "The Settings section should mention the restart."))
