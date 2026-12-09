@@ -1300,3 +1300,53 @@ class RetryAfterNoChange(unittest.TestCase):
         calls.clear()
         r = prove(doc, "The start flag is wrong.", check, lambda d, i, f: calls.append(f))
         self.assertEqual((r["status"], calls, len(r["attempts"])), ("unproved", [None, ["starts"]], 2))
+
+
+class UnclosedInlineCode(unittest.TestCase):
+    """8 Dec 2026, fifth unseen set: 7 of 9 repairs were one backtick on one line (a doubled closer, a stray opener,
+    a span left open before a parenthesis or at the end of the line) and the rules had none. One backtick is added or
+    removed only when the spacing around the backticks shows which; otherwise the line is left alone."""
+
+    q = "The inline code formatting breaks in the sentence about {}."
+    head, tail = "# Tool\n\nIntro text for the page.\n\n", "\n\nMore text after it.\n"
+
+    def check(self, before, after, about):
+        doc = self.head + before + self.tail
+        self.assertEqual(propose(doc, self.q.format(about)), None if after is None else self.head + after + self.tail)
+
+    def test_one_backtick_is_added_or_removed(self):
+        for before, after, about in (
+            ("Check one file with `make lint FILE=src/app.py``", "Check one file with `make lint FILE=src/app.py`",
+             "checking one file with make lint"),
+            ("Add it to `~/.zshrc` (or, if that file is missing, `~/.zprofile):",
+             "Add it to `~/.zshrc` (or, if that file is missing, `~/.zprofile`):", "adding it to your zsh startup file"),
+            ("Attach the output of `npm doctor", "Attach the output of `npm doctor`", "attaching the npm doctor output"),
+            ("Then run `npm test.", "Then run `npm test`.", "running npm test"),
+            ("`pip install `$PACKAGE --upgrade` installs it again.", "`pip install $PACKAGE --upgrade` installs it again.",
+             "installing the package again"),
+            ("Later calls to `.read()`, `.text(), or `.lines()` return nothing.",
+             "Later calls to `.read()`, `.text()`, or `.lines()` return nothing.", "later calls to read text or lines"),
+        ):
+            with self.subTest(before[:24]):
+                self.check(before, after, about)
+        doc = (self.head + "Attach the output of `npm doctor" + self.tail).replace("\n", "\r\n")
+        self.assertEqual(propose(doc, self.q.format("attaching the npm doctor output")),
+                         doc.replace("`npm doctor\r\n", "`npm doctor`\r\n"))
+
+    def test_no_edit_when_spacing_does_not_show_the_fix(self):
+        for before, about in (
+            ("* `serve <port>:", "the serve entry"),  # is the placeholder inside the code or not?
+            ("* `run --mode=`<mode>` (`--fast`|`--safe`|<file>):", "the run entry"),  # most backticks could open or close
+            ("Then run build` to compile everything.", "running the build"),  # a closer with nothing open
+            ("Use `make` or `make all to build every target here.", "building every target"),  # where does it end?
+            ("Wrap it as `` `x` `` or `y.", "wrapping it"),  # double-backtick spans are left alone
+        ):
+            with self.subTest(before[:24]):
+                self.check(before, None, about)
+
+    def test_the_line_is_the_one_the_complaint_names(self):
+        one, two = "Start the server with `serve --port 80", "Stop the worker with `stop --now"
+        doc = self.head + one + "\n\n" + two + self.tail
+        self.assertEqual(propose(doc, self.q.format("stopping the worker")), doc.replace(two, two + "`"))
+        self.assertIsNone(propose(doc, self.q.format("the release notes")))
+        self.assertIsNone(propose(doc, "Explain what the worker does at startup."))

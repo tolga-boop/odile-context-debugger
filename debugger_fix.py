@@ -317,6 +317,97 @@ def _unclosed_fence(lines, start, issue):
     return "".join(out)
 
 
+
+_TICKS_ISSUE = re.compile(r"\b(?:inline code|code formatting|backticks?|code spans?)\b", re.IGNORECASE)
+_TICKS_WORDS = None  # complaint words that name the symptom, not the place; filled on first use
+
+
+def _ticks(s):
+    """Positions of the unescaped backticks in one line."""
+    return [k for k, c in enumerate(s) if c == "`" and (k == 0 or s[k - 1] != "\\")]
+
+
+def _tick_roles(s, ticks):
+    """O where the spacing says a code span opens, C where it closes, ? where it says both or neither."""
+    roles = []
+    for k in ticks:
+        prev, nxt = (s[k - 1] if k else ""), (s[k + 1] if k + 1 < len(s) else "")
+        opens = (not prev or prev.isspace() or prev in "([{\"'") and nxt not in ("", "`") and not nxt.isspace()
+        closes = (not nxt or nxt.isspace() or nxt in ")]}.,;:!?\"'") and prev != "" and not prev.isspace()
+        roles.append("O" if opens and not closes else "C" if closes and not opens else "?")
+    return roles
+
+
+def _tick_conflict(roles):
+    return next((k for k, r in enumerate(roles) if r != "?" and r != "OC"[k % 2]), None)
+
+
+def _ticks_paired(s):
+    ticks = _ticks(s)
+    if len(ticks) % 2 or _tick_conflict(_tick_roles(s, ticks)) is not None:
+        return False
+    return all(s[a + 1 : b] and s[a + 1 : b] == s[a + 1 : b].strip() for a, b in zip(ticks[::2], ticks[1::2]))
+
+
+def _close_inline_code(line):
+    """The line with one backtick removed or added, or None when the spacing does not show which (8 Dec 2026).
+
+    A backtick whose spacing contradicts its turn is removed, unless it is the first one or it opens a span right after
+    a list separator (", or "), where the span before it is closed instead; when every span pairs up but the last is left
+    open, it is closed before an unmatched bracket or before the
+    final punctuation, if that leaves at most three words of code and no <placeholder> (whose side is a convention)."""
+    body = line.rstrip("\r\n")
+    eol = line[len(body) :]
+    if "```" in body or re.search(r"`` | ``", body):
+        return None
+    ticks = _ticks(body)
+    roles = _tick_roles(body, ticks)
+    if len(ticks) % 2 == 0 or 2 * roles.count("?") > len(ticks):
+        return None
+    k = _tick_conflict(roles)
+    if k == 0:
+        return None
+    sep = k is not None and roles[k] == "O" and re.search(r"\s*[,;]\s*(?:(?:or|and)\s+)?$", body[ticks[k - 1] + 1 : ticks[k]])
+    if sep:  # an opener where a closer is due, after a list separator: the span before it never closed
+        cut = ticks[k - 1] + 1 + sep.start()
+        fixed = body[:cut] + "`" + body[cut:]
+    elif k is not None:
+        fixed = body[: ticks[k]] + body[ticks[k] + 1 :]
+    else:
+        p = ticks[-1]
+        rest, depth, cut = body[p + 1 :], 0, None
+        for j, ch in enumerate(rest):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                if not depth:
+                    cut = j
+                    break
+                depth -= 1
+        if cut is None:
+            cut = len(rest.rstrip().rstrip(".,:;!?"))
+        code = rest[:cut].rstrip()
+        if not code or len(code.split()) > 3 or re.search(r"<[^<>]+>", code):
+            return None
+        fixed = body[: p + 1] + code + "`" + rest[len(code) :]
+    return fixed + eol if _ticks_paired(fixed) else None
+
+
+def _inline_code(lines, indices, issue):
+    """Repair the one prose line with an unbalanced inline code span that the complaint names (8 Dec 2026)."""
+    global _TICKS_WORDS
+    if _TICKS_WORDS is None:
+        _TICKS_WORDS = _words("inline code formatting broken breaks break sentence line entry backtick backticks span "
+                              "spans shows page source first")
+    query = _words(issue) - _TICKS_WORDS
+    odd = [i for i in indices if len(_ticks(lines[i].rstrip("\r\n"))) % 2]
+    ranked = sorted(((len(_words(lines[i]) & query), i) for i in odd), reverse=True)
+    if not ranked or not ranked[0][0] or (len(ranked) > 1 and ranked[1][0] == ranked[0][0]):
+        return None
+    i = ranked[0][1]
+    fixed = _close_inline_code(lines[i])
+    return None if fixed is None else "".join(lines[:i] + [fixed] + lines[i + 1 :])
+
 def _stale_path(lines, indices, issue):
     refs = [
         (i, m[1])
@@ -1296,6 +1387,8 @@ def propose(document, issue, *, reference=""):
         return syntax
     if fence := _unclosed_fence(lines, start, issue):
         return fence
+    if _TICKS_ISSUE.search(issue) and (code := _inline_code(lines, list(_prose(lines, start)), issue)):
+        return code
     if re.search(r"front ?matter|metadata|yaml", issue, re.IGNORECASE):
         return None
     blocks = []
