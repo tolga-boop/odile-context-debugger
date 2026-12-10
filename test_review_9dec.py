@@ -541,5 +541,29 @@ class SixthReview(unittest.TestCase):
         self.assertNotIn(self.A + self.A, runs, "the removed entry has a copy that stays: nothing is tried in B's place")
 
 
+class SeventhReview(unittest.TestCase):
+    """Seventh pass (9 Dec 2026): nothing against the proof steps; three more cases in the duplicate-entry guard. The
+    two that certified a removal are closed here. The third, a correct edit refused when a survivor moves next to a
+    blank line in a page with two lists carrying the label, is a known limit: the guard may refuse, it must not
+    certify."""
+
+    A, B, C, H, Q = "- M: a\n", "- M: b\n", "- M: c\n", "H\n", "- Q: c\n"
+    issue = "Remove duplicate entries"
+
+    def test_an_entry_turned_into_plain_text_is_a_removed_entry(self):
+        doc, proposal = self.A + self.B, self.A + self.H
+        accepted = {proposal, self.B + self.H}
+        r = prove(doc, self.issue, lambda t: {"ok": t in accepted}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_a_list_that_came_from_another_list_is_not_the_deleted_one(self):
+        doc, proposal = self.A + self.B + self.H + self.Q, self.H + self.C
+        accepted = {proposal, self.A + self.B + self.H + self.C}
+        r = prove(doc, self.issue, lambda t: {"ok": t in accepted}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "keep one of the entries that share a label")
+
+
 if __name__ == "__main__":
     unittest.main()

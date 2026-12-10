@@ -1854,9 +1854,13 @@ def _proof_gap(document, candidate, issue, passes):
         for key, versions in before.items():
             if len(versions) < 2:
                 continue
-            # An entry is removed when its line has no place in the proposal. Counting the entries that stay does
-            # not show it: one of them can come from another list that merged in (sixth review).
-            gone = [_cut(line)[0] for n, line in versions if not went.get(n)]
+            # An entry is removed when its line has no place in the proposal that is still such an entry. Counting
+            # the entries that stay does not show it: one of them can come from another list that merged in (sixth
+            # review); and a place that is plain text now is no entry (seventh review: "- M: b" -> "H").
+            def still(line, key=key):
+                m = _ENTRY_LINK.match(line) if isinstance(key, str) else _ENTRY_LABEL.match(line + "\n")
+                return bool(m) and (m[1] == key if isinstance(key, str) else m[1].lower() == key[0])
+            gone = [_cut(line)[0] for n, line in versions if not any(still(new[j]) for j in went.get(n, ()))]
             if not gone:
                 continue  # every entry is still there, edited or not
             if isinstance(key, str):
@@ -1864,9 +1868,15 @@ def _proof_gap(document, candidate, issue, passes):
             else:
                 became = {new_list[j] for n, number in old_list.items() if number == key[1] for j in went.get(n, ()) if j in new_list}
                 if not became and len(labelled(before, key[0])) == 1 and len(labelled(after, key[0])) == 1:
-                    # no line of the list has a place (the diff matched a blank line instead), but the page had one
-                    # list with this label and still has one: it is the same list (sixth review)
-                    became = set(labelled(after, key[0]))
+                    # No line of the list has a place (the diff matched a blank line instead), but the page had one
+                    # list with this label and still has one: it is the same list (sixth review), unless a line of
+                    # another list went there (seventh review: a "- Q:" entry of the next list edited into "- M:").
+                    # Known limit: with several lists carrying the label on both sides nothing is assumed, and a
+                    # correct edit whose survivor has no matched line is refused. The guard may refuse; it must not
+                    # certify.
+                    there = labelled(after, key[0])[0]
+                    if not any(new_list.get(j) == there for n, number in old_list.items() if number != key[1] for j in went.get(n, ())):
+                        became = {there}
                 survivors = [row for k, rows in after.items() if not isinstance(k, str) and k[0] == key[0] and k[1] in became
                              for row in rows]
             if not survivors:
