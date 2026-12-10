@@ -619,6 +619,14 @@ class NinthReview(unittest.TestCase):
         r = prove(Text(""), "Edit text", lambda t: {"ok": type(t) is Text or t == "x"}, never, attempts=1)
         self.assertEqual(r["status"], "already passing")
 
+    def test_a_proved_edit_always_changes_the_text(self):
+        # eleventh pass: a trace said this came back proved with no change. Run, it does not: undoing the only change
+        # gives the original text, which is never tried again, so the added line stays. Pinned here.
+        class Text(str):
+            pass
+        r = prove(Text(""), "Edit text", lambda t: {"ok": type(t) is str}, lambda *a: "x", attempts=1)
+        self.assertEqual((r["status"], r["candidate"], r["lines"], r["trimmed"]), ("proved", "x", [1], []))
+
     def test_a_writer_is_asked_whatever_its_truth_value(self):
         calls = []
 
