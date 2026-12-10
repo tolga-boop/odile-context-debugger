@@ -598,5 +598,33 @@ class EighthReview(unittest.TestCase):
         self.assertEqual(r["status"], "proved")
 
 
+class NinthReview(unittest.TestCase):
+    """Ninth pass (9 Dec 2026), judged against the README as the contract: no broken promise for built-in strings and
+    an ordinary writer; these two came from objects that only look like them."""
+
+    def test_a_proposal_is_read_as_plain_text_whatever_its_type_says(self):
+        class Text(str):
+            def splitlines(self, keepends=False):
+                return [s for s in super().splitlines(keepends) if s.strip()]
+        r = prove("", "Edit text", lambda t: {"ok": t in ("\n", "\n\n")}, lambda *a: Text("\n\n"), attempts=1)
+        self.assertEqual((r["status"], r["candidate"], type(r["candidate"])), ("proved", "\n", str))
+        r = prove(Text("a\n\n"), "x", lambda t: {"ok": t == "b\n\n"}, lambda *a: "b\n\n", attempts=1)
+        self.assertEqual((r["status"], r["lines"]), ("proved", [1]))
+
+    def test_a_writer_is_asked_whatever_its_truth_value(self):
+        calls = []
+
+        class Writer:
+            def __bool__(self):
+                return False
+
+            def __call__(self, document, issue, feedback):
+                calls.append(feedback)
+                return "x"
+        self.assertIsNone(debugger_fix.propose("", "Edit text"))
+        r = repair("", "Edit text", lambda t: {"ok": t == "x"}, Writer(), attempts=1)
+        self.assertEqual((r["status"], r["proposer"], calls), ("proved", "writer", [None]))
+
+
 if __name__ == "__main__":
     unittest.main()

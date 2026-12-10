@@ -1985,6 +1985,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
+    if isinstance(document, str):
+        document = str.__str__(document)  # plain text: the check and the line accounting must read the same lines
     runs, tries, trials = [], [], []
 
     def observe(text):
@@ -2037,6 +2039,10 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         except Exception as exc:  # noqa: BLE001 - a writer may be a remote model
             tries.append({"error": type(exc).__name__})
             break
+        if isinstance(candidate, str):
+            # plain text, whatever type the writer returned (ninth review: a str subclass with its own splitlines()
+            # showed the check two added lines and the trimming none)
+            candidate = str.__str__(candidate)
         if not isinstance(candidate, str) or candidate == document or not _encodable(candidate):
             tries.append({"proposal": None})
             feedback = failing  # the team's test still fails: the one retry is told which tests, nothing else
@@ -2109,8 +2115,10 @@ def repair(document, issue, check, write=None, *, attempts=2):
             # during the rule stage was followed by a fresh start for the writer).
             return dict(first, proposer=None, rules=first["status"])
         rules, baseline = first["status"], first["runs"][0]["tests"]
-    final = prove(document, issue, check, write or (lambda d, i, feedback: None), attempts=attempts, _baseline=baseline)
-    return dict(final, proposer="writer" if write and final["status"] == "proved" else None, rules=rules)
+    # "is None", not truthiness: a writer object may well be false (ninth review)
+    asked = write if write is not None else (lambda d, i, feedback: None)
+    final = prove(document, issue, check, asked, attempts=attempts, _baseline=baseline)
+    return dict(final, proposer="writer" if write is not None and final["status"] == "proved" else None, rules=rules)
 
 
 def assisted(document, issue, ask, *, reference=""):
