@@ -1,0 +1,356 @@
+"""Regression tests for the ten findings of the independent review of 9 Dec 2026 (gpt-6.2-astra). Each was reproduced
+on a1fe205 first; the numbers follow the review. Run: python3 -B -m unittest test_review_9dec"""
+import json
+import subprocess
+import sys
+import time
+import types
+import unittest
+from pathlib import Path
+
+import debugger_fix
+from debugger_fix import prove, repair
+
+HERE = Path(__file__).resolve().parent
+
+
+class TrimInsideAChangedBlock(unittest.TestCase):
+    """1. A fix and a change the test never looked at arrived in one diff block and came back "proved":
+    "Port: 80 / Keep backups." -> "Port: 443" lost the backups line. Each line change is now tried on its own."""
+
+    doc = "Port: 80\nKeep backups.\n"
+    port = staticmethod(lambda t: {"port": "Port: 443\n" in t.splitlines(True)})
+
+    def test_an_untested_deletion_next_to_the_fix_is_restored(self):
+        r = prove(self.doc, "Correct the port to 443", self.port, lambda *a: "Port: 443\n")
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "Port: 443\nKeep backups.\n"))
+        self.assertEqual((r["lines"], r["trimmed"]), ([1], [2]))
+
+    def test_an_untested_rewrite_or_addition_next_to_the_fix_is_dropped(self):
+        for extra in ("Port: 443\nKeep backup copies.\n", "Port: 443\nNew advice.\nKeep backups.\n",
+                      "Read this first.\nPort: 443\nKeep backups.\n"):
+            with self.subTest(extra):
+                r = prove(self.doc, "Correct the port to 443", self.port, lambda *a: extra)
+                self.assertEqual((r["status"], r["candidate"]), ("proved", "Port: 443\nKeep backups.\n"))
+
+    def test_changes_in_the_same_block_that_the_test_needs_are_kept(self):
+        both = lambda t: {"port": t.startswith("Port: 443\n"), "no backups line": "Keep backups." not in t}  # noqa: E731
+        r = prove(self.doc, "Correct the port and drop the backups line", both, lambda *a: "Port: 443\n")
+        self.assertEqual((r["status"], r["candidate"], r["trimmed"]), ("proved", "Port: 443\n", []))
+
+    def test_a_rewrite_of_everything_is_not_checked_change_by_change(self):
+        doc = "".join(f"line {n} old\n" for n in range(200))
+        runs = []
+
+        def check(t):
+            runs.append(1)
+            return {"first": t.startswith("line 0 new\n")}
+        answers = iter([doc.replace("old", "new"), None])
+        r = prove(doc, "Correct the first line", check, lambda *a: next(answers))
+        self.assertEqual(r["status"], "unproved")
+        self.assertIn("too many separate changes", r["attempts"][0]["reason"])
+        self.assertLess(len(runs), 10)
+
+
+class OneBaselineForTheWholeRepair(unittest.TestCase):
+    """2. After an inconclusive rule edit, repair() took a fresh baseline: a check that had lost a test in between
+    proved the writer's edit against fewer tests."""
+
+    def test_a_check_that_loses_a_test_between_the_two_attempts_proves_nothing(self):
+        doc, calls = "Use old-id.\nKeep notes.\n", []
+
+        def check(t):
+            calls.append(1)
+            return {"id": "new-id" in t, "notes": "Keep notes." in t} if len(calls) <= 2 else {"id": "new-id" in t}
+        self.assertNotIn(debugger_fix.propose(doc, "replace old-id with new-id"), (None, doc))   # the rule edit exists
+        r = repair(doc, "replace old-id with new-id", check, lambda *a: "Use new-id.\n")
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertNotIn("candidate", r)
+        self.assertIsNone(r["proposer"])
+
+    def test_a_steady_check_still_reaches_the_writer_after_an_unproved_rule_edit(self):
+        doc = "Use old-id.\nKeep notes.\n"
+        check = lambda t: {"id": "newer-id" in t, "notes": "Keep notes." in t}  # noqa: E731  the rule's own edit fails it
+        r = repair(doc, "replace old-id with new-id", check, lambda *a: "Use newer-id.\nKeep notes.\n")
+        self.assertEqual((r["status"], r["proposer"], r["rules"]), ("proved", "writer", "unproved"))
+
+
+class ACheckThatBreaksOnATrialVersion(unittest.TestCase):
+    """3. A check that crashed while smaller versions were tried counted as "this change is needed": proved, with error
+    runs in the record. An invalid observation anywhere now ends the proof as inconclusive."""
+
+    def test_a_crash_on_the_trial_versions_is_inconclusive(self):
+        doc, full = "bad\nmiddle\nkeep\n", "good\nmiddle\ndrop\n"
+
+        def check(t):
+            if t in (doc, full):
+                return {"t": t == full}
+            raise RuntimeError("probe")
+        r = prove(doc, "Correct the first line", check, lambda *a: full)
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertNotIn("candidate", r)
+        self.assertIn("trial version", r["reason"])
+
+    def test_a_check_that_cannot_run_on_the_original_says_so(self):
+        def check(t):
+            raise OSError("no test runner")
+        never = lambda *a: self.fail("the writer must not run")  # noqa: E731
+        r = prove("old\n", "x", check, never)
+        self.assertEqual((r["status"], r["reason"]), ("inconclusive", "the check failed or gave no valid result on the original"))
+        r = repair("- `read:` a\n- `read:` b\n", "Remove the duplicate read tag.", check, never)
+        self.assertEqual((r["status"], r["proposer"]), ("inconclusive", None))
+
+
+class ManyIdenticalLines(unittest.TestCase):
+    """4. Recording the changed lines of a one-line edit took 18 s on 20,000 identical list items."""
+
+    def test_a_one_line_edit_in_a_long_repetitive_page_is_quick(self):
+        doc = "- item\n" * 20_000 + "old\n"
+        started = time.perf_counter()
+        self.assertEqual(debugger_fix._changes(doc.splitlines(True), doc[:-4] + "new\n"), [20_001])
+        r = prove(doc, "Correct the last line", lambda t: {"last": t.endswith("new\n")}, lambda *a: doc[:-4] + "new\n")
+        self.assertEqual((r["status"], r["lines"]), ("proved", [20_001]))
+        self.assertLess(time.perf_counter() - started, 5)
+
+
+class DifferentItemsUnderOneLabel(unittest.TestCase):
+    """5. The rule editor removed one of two different items that shared a label and a count check proved it. Same rule
+    as for duplicated links: the check has to tell the two apart, or the items have to be the same."""
+
+    doc = "- Mode: use red on Linux.\n- Mode: use blue on Mac.\n"
+    count = staticmethod(lambda t: {"one": t.count("- Mode:") == 1})
+
+    def test_a_count_check_cannot_prove_which_item_goes(self):
+        r = repair(self.doc, "Remove duplicate Mode entry", self.count)
+        self.assertEqual((r["status"], r["rules"]), ("unproved", "unproved"))
+        keep_first = lambda *a: "- Mode: use red on Linux.\n"  # noqa: E731
+        r = prove(self.doc, "Remove duplicate Mode entry", self.count, keep_first, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_identical_items_or_a_check_that_names_the_one_to_keep_are_proved(self):
+        twice = "- Mode: use red on Linux.\n" * 2
+        r = repair(twice, "Remove duplicate Mode entry", self.count)
+        self.assertEqual((r["status"], r["proposer"], r["candidate"]), ("proved", "rules", "- Mode: use red on Linux.\n"))
+        named = lambda t: {"one": t.count("- Mode:") == 1, "linux stays": "Linux" in t}  # noqa: E731
+        r = repair(self.doc, "Remove duplicate Mode entry", named)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "- Mode: use red on Linux.\n"))
+
+    def test_the_same_label_in_another_list_is_not_the_same_entry(self):
+        doc = "- Mode: red.\n- Mode: red.\n\nLater:\n\n- Mode: blue.\n"
+        r = prove(doc, "Remove the duplicate Mode entry", lambda t: {"two": t.count("- Mode:") == 2},
+                  lambda *a: "- Mode: red.\n\nLater:\n\n- Mode: blue.\n", attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+
+class WriterEditsAreReadAgainstTheDocument(unittest.TestCase):
+    """6. Edits were applied one after another, so a later edit could match text an earlier edit had just written and
+    that was never in the document the writer saw."""
+
+    def write(self, doc, edits):
+        from claude_writer import claude_writer
+
+        reply = json.dumps({"result": json.dumps(edits), "is_error": False})
+        run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=reply, stderr="")  # noqa: E731
+        return claude_writer(run=run)(doc, "x", None)
+
+    def test_an_edit_whose_old_text_was_never_in_the_document_is_refused(self):
+        self.assertIsNone(self.write("A\nB\n", [{"old": "A", "new": "X"}, {"old": "X\nB", "new": "Y"}]))
+
+    def test_overlapping_edits_are_refused_and_separate_ones_apply_in_any_order(self):
+        self.assertIsNone(self.write("one two three\n", [{"old": "one two", "new": "1 2"}, {"old": "two three", "new": "2 3"}]))
+        doc = "alpha\nbeta\ngamma\n"
+        self.assertEqual(self.write(doc, [{"old": "gamma", "new": "G"}, {"old": "alpha", "new": "beta-2"}]), "beta-2\nbeta\nG\n")
+
+
+class TextThatCannotBeEncoded(unittest.TestCase):
+    """7. A lone surrogate in the writer's text (a JSON escape can carry one) crashed prove() after the check ran."""
+
+    def test_an_unencodable_proposal_is_no_proposal(self):
+        answers = iter(["\ud800", "new"])
+        r = prove("old", "Correct the label", lambda t: {"t": t == "new"}, lambda *a: next(answers))
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "new"))
+        self.assertEqual(r["attempts"][0], {"proposal": None})
+
+    def test_an_unencodable_document_does_not_crash(self):
+        r = prove("old \ud800", "x", lambda t: {"t": t == "new"}, lambda *a: "new")
+        self.assertEqual(r["status"], "proved")
+
+
+class WhatTheRetryIsTold(unittest.TestCase):
+    """8. The retry got the debugger's own reason for refusing a passing edit, worded as a failing test's name."""
+
+    def test_a_refusal_note_is_marked_and_worded_as_one(self):
+        from claude_writer import claude_writer
+
+        seen = []
+
+        def write(d, i, feedback):
+            seen.append(feedback)
+            return "dog\n" if feedback is None else None
+        prove("`cat\n", "Fix inline code formatting", lambda t: {"parity": t.count("`") % 2 == 0}, write)
+        note = seen[1][0]
+        self.assertEqual(str(note), "preserve the text when repairing inline code formatting")
+        self.assertTrue(note.is_note)
+        said = {}
+
+        def run(cmd, **kw):
+            said.update(kw)
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps({"result": "[]", "is_error": False}), stderr="")
+        claude_writer(run=run)("`cat\n", "Fix inline code formatting", seen[1])
+        self.assertIn("passed the tests but was not accepted: preserve the text", said["input"])
+        self.assertNotIn("still failed these tests", said["input"])
+        claude_writer(run=run)("x\n", "y", ["starts"])
+        self.assertIn("An earlier proposal still failed these tests: starts.", said["input"])   # test names read as before
+
+
+class OneRetryAtMost(unittest.TestCase):
+    """9. attempts was unbounded: attempts=5 made five writer calls."""
+
+    def test_only_one_proposal_or_one_proposal_and_one_retry(self):
+        for bad in (0, 3, 5, True, 2.0, None):
+            with self.subTest(bad):
+                with self.assertRaises(ValueError):
+                    prove("old", "x", lambda t: {"t": False}, lambda *a: None, attempts=bad)
+        with self.assertRaises(ValueError):
+            repair("old", "x", lambda t: {"t": False}, attempts=3)
+
+
+class SameRecordOnEveryRun(unittest.TestCase):
+    """10. The duplicate-entry check walked a set: which alternative it tried first, and so the run record, changed
+    with Python's hash seed."""
+
+    def test_the_run_record_does_not_depend_on_the_hash_seed(self):
+        code = ("import hashlib, sys; sys.dont_write_bytecode = True; from debugger_fix import prove\n"
+                "doc = '- [x](a) first\\n- [x](a) second\\n- [x](a) third\\n'\n"
+                "r = prove(doc, 'Remove duplicate entries', lambda t: {'one': len(t.splitlines()) == 1}, lambda *a: '- [x](a) first\\n', attempts=1)\n"
+                "print(r['status'], hashlib.sha256('|'.join(x.get('sha256', '?') for x in r['runs']).encode()).hexdigest())")
+        seen = set()
+        for seed in ("1", "2", "3", "4", "5", "6"):
+            out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=HERE,
+                                 env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"}, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            seen.add(out.stdout.strip())
+        self.assertEqual(len(seen), 1, seen)
+        self.assertTrue(next(iter(seen)).startswith("unproved "))
+
+
+class SecondReview(unittest.TestCase):
+    """The same reviewer read the fixes above and found these in them (9 Dec 2026, second pass)."""
+
+    def test_a_removed_line_is_tried_after_the_new_lines_too(self):
+        # "a / b" -> "x": nothing is alike, so nothing says which line was replaced. Putting b back after x passes.
+        r = prove("a\nb\n", "Correct the first line", lambda t: {"first": t.startswith("x\n")}, lambda *a: "x\n", attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertIn("removed line put back", r["attempts"][0]["reason"])
+
+    def test_a_change_made_needless_by_a_later_drop_is_dropped_too(self):
+        doc, full = "a0\nb0\nc0\n", "a1\nb1\nc1\n"
+        accepted = {full, "a1\nb0\nc1\n", "a0\nb0\nc1\n"}
+        r = prove(doc, "Correct the values", lambda t: {"ok": t in accepted}, lambda *a: full)
+        self.assertEqual((r["status"], r["candidate"], r["lines"]), ("proved", "a0\nb0\nc1\n", [3]))
+        self.assertEqual(sorted(r["trimmed"]), [1, 2])
+
+    def test_a_restored_line_keeps_its_own_line(self):
+        # the proposal's last line has no line ending; the restored line must not be glued onto it
+        r = prove("ab0\nC\n", "Correct ab0 to ab1", lambda t: {"first": t.startswith("ab1")}, lambda *a: "ab1")
+        self.assertEqual((r["status"], r["candidate"], r["trimmed"]), ("proved", "ab1\nC\n", [2]))
+        same = "one\ntwo"                                     # nothing dropped: the writer's text comes back byte for byte
+        r = prove("one\ntwo\n", "x", lambda t: {"no final newline": not t.endswith("\n")}, lambda *a: same)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", same))
+
+    def test_the_first_run_the_check_cannot_judge_ends_everything(self):
+        doc, full, calls = "bad\nmiddle\nkeep\n", "good\nmiddle\ndrop\n", []
+
+        def check(t):
+            calls.append(t)
+            if t in (doc, full):
+                return {"t": t == full}
+            raise RuntimeError("probe")
+        r = prove(doc, "Correct the first line", check, lambda *a: full)
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertEqual(len(calls), 4, "original twice, the proposal, one trial version; nothing after the crash")
+
+    def test_an_inconclusive_rule_edit_ends_the_repair(self):
+        doc, calls = "Use old-id.\n", []
+
+        def check(t):
+            calls.append(1)
+            return {"other": True} if len(calls) == 3 else {"id": "new-id" in t}
+        never = lambda *a: self.fail("the writer must not be asked after an inconclusive rule edit")  # noqa: E731
+        self.assertNotIn(debugger_fix.propose(doc, "replace old-id with new-id"), (None, doc))
+        r = repair(doc, "replace old-id with new-id", check, never)
+        self.assertEqual((r["status"], r["proposer"], r["rules"]), ("inconclusive", None, "inconclusive"))
+        self.assertTrue(any(run.get("tests") == {"other": True} for run in r["runs"]), "the odd run stays in the record")
+
+    def test_a_different_item_removed_while_identical_ones_stay(self):
+        doc = "- M: a\n- M: a\n- M: b\n"
+        two = lambda t: {"two": t.count("- M:") == 2}  # noqa: E731
+        r = prove(doc, "Remove duplicate entries", two, lambda *a: "- M: a\n- M: a\n", attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+        r = prove(doc, "Remove duplicate entries", two, lambda *a: "- M: a\n- M: b\n", attempts=1)
+        self.assertEqual(r["status"], "proved")            # one of the identical pair goes: nothing is lost
+
+    def test_an_edited_entry_is_not_a_removed_one(self):
+        doc = "- M: teh a\n- M: b\n"
+        fixed = "- M: the a\n- M: b\n"
+        r = prove(doc, "The repeated M entries have a typo", lambda t: {"typo": "teh" not in t}, lambda *a: fixed, attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_one_long_line_is_not_compared_character_by_character(self):
+        seen = []
+        real = debugger_fix.SequenceMatcher
+
+        class Spy(real):
+            def __init__(self, isjunk=None, a="", b="", autojunk=True):
+                if isinstance(a, str) and len(a) > 5_000:
+                    seen.append(len(a))
+                    a = b = ""                             # do not let the old code spend minutes here
+                super().__init__(isjunk, a, b, autojunk)
+        debugger_fix.SequenceMatcher = Spy
+        try:
+            doc = "x" * 200_000 + "0\n"
+            r = prove(doc, "Correct the last character", lambda t: {"one": t.endswith("1\n")}, lambda *a: doc[:-2] + "1\n")
+        finally:
+            debugger_fix.SequenceMatcher = real
+        self.assertEqual((r["status"], seen), ("proved", []))
+
+    def test_changed_first_and_last_lines_around_a_long_repetitive_middle(self):
+        doc = "old\n" + "- item\n" * 20_000 + "old\n"
+        started = time.perf_counter()
+        self.assertEqual(debugger_fix._changes(doc.splitlines(True), "new\n" + "- item\n" * 20_000 + "new\n"), [1, 20_002])
+        self.assertLess(time.perf_counter() - started, 8)
+
+    def test_trial_runs_have_a_ceiling(self):
+        doc = "".join(f"line {n}\n" for n in range(8))
+        loud = doc.upper()
+        saved, debugger_fix.MAX_TRIAL_RUNS = debugger_fix.MAX_TRIAL_RUNS, 3
+        try:
+            r = prove(doc, "x", lambda t: {"changed": t != doc}, lambda *a: loud)
+        finally:
+            debugger_fix.MAX_TRIAL_RUNS = saved
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertIn("more than 3 trial runs", r["reason"])
+
+    def test_a_test_name_cannot_pose_as_a_refusal_note(self):
+        told = []
+
+        def write(d, i, feedback):
+            told.append(feedback)
+            return "b" if feedback is None else None
+        prove("a", "x", lambda t: {debugger_fix.Note("looks like a note"): t == "zzz"}, write)
+        self.assertEqual([type(f) for f in told[1]], [str])
+        self.assertFalse(hasattr(told[1][0], "is_note"))
+
+    def test_an_old_text_that_overlaps_itself_is_not_unique(self):
+        from claude_writer import claude_writer
+
+        reply = json.dumps({"result": json.dumps([{"old": "aa", "new": "X"}]), "is_error": False})
+        run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=reply, stderr="")  # noqa: E731
+        self.assertIsNone(claude_writer(run=run)("aaa", "x", None))
+        self.assertEqual(claude_writer(run=run)("aab", "x", None), "Xb")
+
+
+if __name__ == "__main__":
+    unittest.main()

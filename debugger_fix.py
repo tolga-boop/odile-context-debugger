@@ -848,11 +848,45 @@ def _navigation(lines, indices, issue, ask=None):
     return suspects, None
 
 
+def _opcodes(a, b):
+    """Line opcodes as SequenceMatcher gives them. On large inputs the shared first and last lines are set aside
+    first: the matcher is quadratic in repeated lines (9 Dec 2026 review: 18 s to record a one-line edit under 20,000
+    identical list items). Smaller inputs go through unchanged, so earlier results stay byte for byte."""
+    if len(a) * len(b) <= 4_000_000:
+        return SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    top = min(len(a), len(b))
+    lo = 0
+    while lo < top and a[lo] == b[lo]:
+        lo += 1
+    hi = 0
+    while hi < top - lo and a[len(a) - 1 - hi] == b[len(b) - 1 - hi]:
+        hi += 1
+    ma, mb = a[lo:len(a) - hi], b[lo:len(b) - hi]
+    if len(ma) * len(mb) <= 4_000_000:
+        middle = SequenceMatcher(None, ma, mb, autojunk=False).get_opcodes()
+    elif len(ma) == len(mb):
+        # Still large, with both ends changed around a long middle and no line added or removed overall: compare line
+        # for line. A correct edit script, the shortest one for edits made in place.
+        middle, k = [], 0
+        while k < len(ma):
+            start, same = k, ma[k] == mb[k]
+            while k < len(ma) and (ma[k] == mb[k]) == same:
+                k += 1
+            middle.append(("equal" if same else "replace", start, k, start, k))
+    else:
+        # Lines were added or removed as well: let the matcher set popular lines aside. Correct, not always shortest.
+        middle = SequenceMatcher(None, ma, mb, autojunk=True).get_opcodes()
+    ops = [("equal", 0, lo, 0, lo)] if lo else []
+    ops += [(op, i1 + lo, i2 + lo, j1 + lo, j2 + lo) for op, i1, i2, j1, j2 in middle]
+    if hi:
+        ops.append(("equal", len(a) - hi, len(a), len(b) - hi, len(b)))
+    return ops
+
+
 def _changes(lines, edit):
-    diff = SequenceMatcher(None, lines, edit.splitlines(True), autojunk=False)
     return [
         i + 1
-        for op, a, b, c, d in diff.get_opcodes()
+        for op, a, b, c, d in _opcodes(lines, edit.splitlines(True))
         if op != "equal"
         for i in (range(c, d) if op == "insert" else range(a, b))
     ]
@@ -1655,27 +1689,126 @@ def diagnose(document, issue, check, limit=12, *, ask=None, reference=""):
     )
 
 
-def _trim(lines, candidate, passes):
-    """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example).
-    Returns the smallest passing proposal found greedily and the original line numbers of the dropped changes."""
-    new = candidate.splitlines(True)
-    ops = SequenceMatcher(None, lines, new, autojunk=False).get_opcodes()
-    hunks = [k for k, op in enumerate(ops) if op[0] != "equal"]
+MAX_CHANGES = 60      # separate line changes one proposal may carry
+MAX_TRIAL_RUNS = 240  # runs of the team's test spent on trial versions of one proposal
+_LINE_ENDS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"  # what str.splitlines() breaks on
 
-    def build(keep):
-        out = []
-        for k, (op, i1, i2, j1, j2) in enumerate(ops):
-            out += new[j1:j2] if op == "equal" or k in keep else lines[i1:i2]
-        return "".join(out)
 
-    keep, trimmed = set(hunks), []
-    for k in hunks:
-        trial = build(keep - {k})
-        if trial != "".join(lines) and passes(trial):
-            keep.discard(k)
-            i1, i2 = ops[k][1], ops[k][2]
-            trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
-    return build(keep), trimmed
+class _Unjudged(Exception):
+    """A trial version the check could not judge, or more trial runs than allowed: the proof ends as inconclusive."""
+
+
+def _split(lines, new, i1, i2, j1, j2):
+    """One changed block as separate changes (i1, i2, j1, j2): original lines [i1:i2] become proposal lines [j1:j2].
+    Lines that are alike are one line, edited. Between them a removed or an added line stands alone, and a stretch
+    that is rewritten line for line is one change a line. A stretch that changes its length with nothing alike stays
+    whole: nothing says which of its lines were replaced and which only removed or added (see _unshown)."""
+    if i1 == i2:
+        return [(i1, i1, j, j + 1) for j in range(j1, j2)]
+    if j1 == j2:
+        return [(i, i + 1, j1, j1) for i in range(i1, i2)]
+    if i2 - i1 == 1 and j2 - j1 == 1:
+        return [(i1, i2, j1, j2)]  # one line for one line: nothing to pair, and a long line is never compared
+    best, pair = 0.5, None
+    if (i2 - i1) * (j2 - j1) <= 400:  # a larger block is not searched; its lines still count toward MAX_CHANGES
+        for i in range(i1, i2):
+            for j in range(j1, j2):
+                likeness = SequenceMatcher(None, lines[i][:1000], new[j][:1000], autojunk=False).ratio()
+                if likeness > best:
+                    best, pair = likeness, (i, j)
+    if pair is None:
+        if i2 - i1 == j2 - j1:
+            return [(i1 + k, i1 + k + 1, j1 + k, j1 + k + 1) for k in range(i2 - i1)]
+        return [(i1, i2, j1, j2)]
+    i, j = pair
+    return _split(lines, new, i1, i, j1, j) + [(i, i + 1, j, j + 1)] + _split(lines, new, i + 1, i2, j + 1, j2)
+
+
+def _line_changes(lines, new):
+    """Every separate change of a proposal, in document order (9 Dec 2026 review: a fix and an untested deletion in one
+    diff block were kept or dropped together, so "Port: 80 / Keep backups." -> "Port: 443" was proved with the second
+    line gone)."""
+    out = []
+    for op, i1, i2, j1, j2 in _opcodes(lines, new):
+        if op != "equal":
+            out += _split(lines, new, i1, i2, j1, j2)
+    return out
+
+
+def _uneven(change):
+    i1, i2, j1, j2 = change
+    return i1 != i2 and j1 != j2 and i2 - i1 != j2 - j1
+
+
+def _size(changes):
+    """How many line changes a proposal carries; a stretch that changes its length counts each of its lines."""
+    return sum(max(c[1] - c[0], c[3] - c[2]) if _uneven(c) else 1 for c in changes)
+
+
+def _assemble(lines, new, changes, keep, swap=None):
+    """The document with the kept changes applied; swap = (k, lines) puts other lines in place of change k's. A line
+    that lost its line ending and is no longer last gets the document's ending back, so a restored line is never
+    glued onto the one before it."""
+    out, at = [], 0
+    for k, (i1, i2, j1, j2) in enumerate(changes):
+        out += lines[at:i1]
+        out += swap[1] if swap and swap[0] == k else new[j1:j2] if k in keep else lines[i1:i2]
+        at = i2
+    out += lines[at:]
+    eol = next((s[len(s.rstrip("\r\n")):] for s in lines if s[-1:] in "\r\n" and s), "\n")
+    return "".join(s if n == len(out) - 1 or (s and s[-1] in _LINE_ENDS) else s + eol for n, s in enumerate(out))
+
+
+def _trim(lines, new, changes, passes):
+    """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
+    and again until undoing any one kept change makes a test fail: dropping one change can make an earlier one
+    needless. Returns the changes still kept and the original line numbers of the dropped ones."""
+    keep, trimmed, original = set(range(len(changes))), [], "".join(lines)
+    current, again = _assemble(lines, new, changes, keep), True
+    while again:
+        again = False
+        for k in sorted(keep):
+            trial = _assemble(lines, new, changes, keep - {k})
+            if trial not in (original, current) and passes(trial):
+                keep.discard(k)
+                i1, i2 = changes[k][:2]
+                trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
+                current, again = trial, True
+    return keep, trimmed
+
+
+def _unshown(lines, new, changes, keep, passes):
+    """A reason when a kept stretch removes or adds more lines than it replaces and the tests also pass with one removed
+    line put back (anywhere among the stretch's new lines), or without one added line: the tests do not show that
+    every one of those lines had to change."""
+    for k in sorted(keep):
+        if not _uneven(changes[k]):
+            continue
+        i1, i2, j1, j2 = changes[k]
+        if i2 - i1 > j2 - j1:
+            for i in range(i1, i2):
+                for at in range(j1, j2 + 1):
+                    if passes(_assemble(lines, new, changes, keep, (k, new[j1:at] + lines[i:i + 1] + new[at:j2]))):
+                        return "the tests also pass with a removed line put back: remove only what the complaint names"
+        elif any(passes(_assemble(lines, new, changes, keep, (k, new[j1:j] + new[j + 1:j2]))) for j in range(j1, j2)):
+            return "the tests also pass without an added line: add only what the complaint needs"
+    return None
+
+
+def _entries(lines):
+    """List entries that can be duplicates of each other: by their leading link anywhere in the page, or by their
+    leading label within one list (a paragraph or heading ends the list). key -> [(line index, line)]."""
+    link = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
+    label = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
+    found, run = {}, 0
+    for n, line in enumerate(lines):
+        if not re.match(r"\s*[-*+]\s", line):
+            run += bool(line.strip()) and not line[0].isspace()
+        elif m := link.match(line):
+            found.setdefault(m[1], []).append((n, line))
+        elif m := label.match(line):
+            found.setdefault((run, m[1].lower()), []).append((n, line))
+    return found
 
 
 def _proof_gap(document, candidate, issue, passes):
@@ -1683,21 +1816,24 @@ def _proof_gap(document, candidate, issue, passes):
     old, start = _body(document)
     new = candidate.splitlines(True)
     if _REPEAT_ISSUE.search(issue):
-        entry = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
-        entries = {}
-        for line in old:
-            if m := entry.match(line):
-                entries.setdefault(m[1], []).append(line)
-        remaining = Counter(new)
-        for versions in entries.values():
-            if len(versions) < 2 or all(remaining[line] for line in versions):
-                continue
-            kept = next((line for line in versions if remaining[line]), None)
-            if kept is None:
-                return "keep an entry for each duplicated link"
-            if remaining[kept] == 1:
-                for removed in set(versions) - {kept}:
-                    if not remaining[removed] and passes("".join(removed if line == kept else line for line in new)):
+        # Which entries the proposal left in place, by position: counting equal lines over the whole page missed a
+        # different item removed while two identical ones stayed (9 Dec 2026, second review).
+        stays = {}
+        for op, i1, i2, j1, j2 in _opcodes(old, new):
+            if op == "equal":
+                stays.update(zip(range(i1, i2), range(j1, j2)))
+        after = _entries(new)
+        for key, versions in _entries(old).items():
+            gone = [line for n, line in versions if n not in stays]
+            if len(versions) < 2 or not gone or len(after.get(key, ())) >= len(versions):
+                continue  # nothing removed here: an entry that was edited is still an entry
+            kept = [(stays[n], line) for n, line in versions if n in stays]
+            if not kept:
+                return "keep an entry for each duplicated link" if isinstance(key, str) else "keep one of the entries that share a label"
+            for removed in dict.fromkeys(gone):  # document order: the same probes on every run
+                if all(removed != line for _, line in kept):  # an identical copy stays: nothing was lost
+                    at = kept[0][0]
+                    if passes("".join(new[:at] + [removed] + new[at + 1:])):
                         return "the check accepts different descriptions for the same entry"
     formatting = _TICKS_ISSUE.search(issue) and not _correction(issue)
     if formatting and document.replace("`", "") != candidate.replace("`", ""):
@@ -1742,16 +1878,44 @@ def _proof_gap(document, candidate, issue, passes):
     return None
 
 
-def prove(document, issue, check, write, *, attempts=2):
+class Note(str):
+    """The debugger's own one-line reason for refusing a proposal that passed the tests. The retry gets it in place of
+    test names. It is made from the document and the proposal alone, never from any answer."""
+
+    is_note = True
+
+
+_NO_ORIGINAL = ("the check failed or gave no valid result on the original",
+                "the original does not give the same results twice")
+_ATTEMPTS = "attempts must be 1 or 2: one proposal and at most one retry"
+
+
+def _digest(text):
+    return sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _encodable(text):
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
 
     write(document, issue, feedback) returns a complete edited document or None; feedback is None first, then the
-    names of failing tests or a content-preservation check that rejected an ambiguous edit. The writer may be a model, a person or propose().
-    check(text) runs the team's tests on a disposable copy and returns {stable_test_id: passed_bool}. Proved means:
-    the original fails the same way twice, the proposal passes every test, the original fails again and the
-    proposal passes again. Never writes files."""
-    runs, tries = [], []
+    names of the tests that still fail, or one Note: the debugger's own reason for refusing an edit that passed. The
+    writer may be a model, a person or propose(). check(text) runs the team's tests on a disposable copy and returns
+    {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
+    test, undoing any one of its line changes makes a test fail, the original fails again and the proposal passes
+    again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
+    its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
+    if type(attempts) is not int or attempts not in (1, 2):
+        raise ValueError(_ATTEMPTS)
+    runs, tries, trials = [], [], []
 
     def observe(text):
         try:
@@ -1766,19 +1930,41 @@ def prove(document, issue, check, write, *, attempts=2):
         ):
             runs.append({"invalid": True})
             return None
-        runs.append({"sha256": sha256(text.encode()).hexdigest(), "tests": dict(result)})
-        return dict(result)
+        tests = {str(k): v for k, v in result.items()}  # plain names: a test id can never pose as a Note
+        if len(tests) != len(result):
+            runs.append({"invalid": True})
+            return None
+        runs.append({"sha256": _digest(text), "tests": dict(tests)})
+        return tests
 
     def report(status, **fields):
         return dict(status=status, runs=runs, attempts=tries, **fields)
 
     original = observe(document)
-    if not original or observe(document) != original:
-        return report("inconclusive", reason="the original does not give the same results twice")
+    if not original:
+        return report("inconclusive", reason=_NO_ORIGINAL[0])
+    if observe(document) != original:
+        return report("inconclusive", reason=_NO_ORIGINAL[1])
+    if _baseline is not None and original != _baseline:
+        # 9 Dec 2026 review: after an inconclusive rule edit, repair() proved the writer's edit against a check that
+        # had lost a test in between.
+        return report("inconclusive", reason="the check gave other results than at the start of this repair")
     if all(original.values()):
         return report("already passing")
     lines = document.splitlines(True)
     failing = sorted(k for k, v in original.items() if not v)
+
+    def passes(text):
+        if len(trials) >= MAX_TRIAL_RUNS:
+            raise _Unjudged(f"checking this proposal change by change takes more than {MAX_TRIAL_RUNS} trial runs of the check")
+        trials.append(1)
+        r = observe(text)
+        if r is None or r.keys() != original.keys():
+            # nothing was learned from this run, and nothing more is tried (9 Dec 2026 review: a crash on a trial
+            # version counted as "this change is needed")
+            raise _Unjudged("the check failed or its tests changed on a trial version")
+        return all(r.values())
+
     feedback = None
     for _ in range(attempts):
         try:
@@ -1786,30 +1972,37 @@ def prove(document, issue, check, write, *, attempts=2):
         except Exception as exc:  # noqa: BLE001 - a writer may be a remote model
             tries.append({"error": type(exc).__name__})
             break
-        if not isinstance(candidate, str) or candidate == document:
+        if not isinstance(candidate, str) or candidate == document or not _encodable(candidate):
             tries.append({"proposal": None})
             feedback = failing  # the team's test still fails: the one retry is told which tests, nothing else
             continue
         result = observe(candidate)
         changed = _changes(lines, candidate)
-        tries.append({"sha256": sha256(candidate.encode()).hexdigest(), "lines": changed, "tests": result})
+        tries.append({"sha256": _digest(candidate), "lines": changed, "tests": result})
         if not result or result.keys() != original.keys():
             return report("inconclusive", reason="the check failed or its tests changed on the proposal")
         if all(result.values()):
-
-            def passes(text):
-                r = observe(text)
-                return bool(r) and r.keys() == original.keys() and all(r.values())
-
-            trimmed_text, trimmed = _trim(lines, candidate, passes)
-            if trimmed:
-                candidate, result = trimmed_text, observe(trimmed_text)
-                if not result or result.keys() != original.keys() or not all(result.values()):
-                    return report("inconclusive", reason="the trimmed proposal did not pass again")
-            gap = _proof_gap(document, candidate, issue, passes)
+            new = candidate.splitlines(True)
+            changes = _line_changes(lines, new)
+            if _size(changes) > MAX_CHANGES:
+                gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
+                tries[-1]["reason"] = gap
+                feedback = [Note(gap)]
+                continue
+            try:
+                keep, trimmed = _trim(lines, new, changes, passes)
+                gap = _unshown(lines, new, changes, keep, passes)
+                if trimmed and not gap:
+                    candidate = _assemble(lines, new, changes, keep)
+                    result = observe(candidate)
+                    if not result or result.keys() != original.keys() or not all(result.values()):
+                        return report("inconclusive", reason="the trimmed proposal did not pass again")
+                gap = gap or _proof_gap(document, candidate, issue, passes)
+            except _Unjudged as stop:
+                return report("inconclusive", reason=str(stop))
             if gap:
                 tries[-1]["reason"] = gap
-                feedback = [gap]
+                feedback = [Note(gap)]
                 continue
             if observe(document) != original or observe(candidate) != result:
                 return report("inconclusive", reason="undo or reapply did not repeat the results")
@@ -1823,20 +2016,26 @@ def repair(document, issue, check, write=None, *, attempts=2):
     """The debugger's own edit first, then the writer, each under prove() with the team's test (9 Dec 2026).
 
     propose()'s edit is kept when proved (one attempt, no retry). The writer, if any, is asked only when that edit is
-    missing or not proved, with prove()'s usual one retry. Nothing more is asked when the original already passes or
-    does not give the same results twice. The report adds proposer ("rules", "writer" or None) and rules (what became
-    of the rule edit). Post hoc on the fresh sets 4 and 5 this kept every writer repair, added one (a rule fix that was
+    missing or was refused by the tests, with prove()'s usual one retry, and only while the check still gives the
+    original the results it gave at the start. Nothing more is asked when the original already passes or when any
+    run of the check during the rule edit was inconclusive. The report adds proposer ("rules", "writer" or None) and rules (what became of
+    the rule edit). Post hoc on the fresh sets 4 and 5 this kept every writer repair, added one (a rule fix that was
     exact where the writer's differed by a final newline) and edited no correct page; development, not blind."""
+    if type(attempts) is not int or attempts not in (1, 2):
+        raise ValueError(_ATTEMPTS)
     edit = propose(document, issue)
-    rules = "no edit"
+    rules, baseline = "no edit", None
     if edit is not None and edit != document:
         first = prove(document, issue, check, lambda d, i, feedback: edit if feedback is None else None, attempts=1)
         if first["status"] == "proved":
             return dict(first, proposer="rules", rules="proved")
-        if first["status"] == "already passing" or first.get("reason") == "the original does not give the same results twice":
+        if first["status"] != "unproved":
+            # already passing, or inconclusive for any reason: the check gave no steady verdict, so nothing more is
+            # asked and the rule stage's own record comes back (9 Dec 2026, second review: one odd run of the check
+            # during the rule stage was followed by a fresh start for the writer).
             return dict(first, proposer=None, rules=first["status"])
-        rules = first["status"]
-    final = prove(document, issue, check, write or (lambda d, i, feedback: None), attempts=attempts)
+        rules, baseline = first["status"], first["runs"][0]["tests"]
+    final = prove(document, issue, check, write or (lambda d, i, feedback: None), attempts=attempts, _baseline=baseline)
     return dict(final, proposer="writer" if write and final["status"] == "proved" else None, rules=rules)
 
 

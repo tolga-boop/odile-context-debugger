@@ -1,8 +1,9 @@
 """A writer for debugger_fix.prove(): headless Claude Code on the user's own login (8 Dec 2026).
 
 Tools, MCP servers and settings are off and it runs in an empty temporary folder, so the model sees only the
-document, the complaint and the names of failing tests. It answers with exact edits; each edit's old text must occur
-exactly once, so the rest of the document stays byte for byte. Not imported by debugger_fix: the core stays offline.
+document, the complaint and, on a retry, the names of failing tests or prove()'s own reason for refusing an edit that
+passed. It answers with exact edits; each edit's old text must occur exactly once in that document and no two may
+overlap, so the rest of the document stays byte for byte. Not imported by debugger_fix: the core stays offline.
 """
 
 import json
@@ -49,7 +50,11 @@ def claude_writer(model=None, timeout=600, run=subprocess.run):
     """Return write(document, issue, feedback) for prove(). It returns the edited document, or None."""
 
     def write(document, issue, feedback):
-        note = ("An earlier proposal still failed these tests: " + ", ".join(feedback) + ". Propose a different fix.\n") if feedback else ""
+        tests = [f for f in feedback or () if not getattr(f, "is_note", False)]
+        refusals = [f for f in feedback or () if getattr(f, "is_note", False)]  # prove()'s own reason, not a test name
+        note = ("An earlier proposal still failed these tests: " + ", ".join(tests) + ". Propose a different fix.\n") if tests else ""
+        if refusals:
+            note += "An earlier proposal passed the tests but was not accepted: " + "; ".join(refusals) + ". Propose a different fix.\n"
         cmd = ["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                "--no-session-persistence", "--output-format", "json"]
         if model:
@@ -65,11 +70,23 @@ def claude_writer(model=None, timeout=600, run=subprocess.run):
         edits = _edits(str(answer.get("result", "")))
         if not edits:
             return None
-        out = document
+        # Every old text is found in the document the writer was shown, exactly once, and no two may overlap
+        # (9 Dec 2026 review: edits were applied one after another, so a later one could match text an earlier one
+        # had just written).
+        spans = []
         for e in edits:
-            if out.count(e["old"]) != 1:
+            start = document.find(e["old"])
+            if start == -1 or document.find(e["old"], start + 1) != -1:  # also an occurrence that overlaps the first
                 return None
-            out = out.replace(e["old"], e["new"], 1)
+            spans.append((start, start + len(e["old"]), e["new"]))
+        spans.sort()
+        if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+            return None
+        out, at = [], 0
+        for start, end, new in spans:
+            out += [document[at:start], new]
+            at = end
+        out = "".join(out + [document[at:]])
         return out if out != document else None
 
     return write
