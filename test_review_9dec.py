@@ -513,5 +513,33 @@ class FifthReview(unittest.TestCase):
         self.assertEqual((r["status"], r["candidate"]), ("proved", proposal))
 
 
+class SixthReview(unittest.TestCase):
+    """Sixth pass (9 Dec 2026): the trimming promise held; two cases were left in the duplicate-entry guard."""
+
+    A, B, C = "- M: a\n", "- M: b\n", "- M: c\n"
+    issue = "Remove duplicate entries"
+
+    def test_an_entry_from_another_list_does_not_stand_in_for_a_removed_one(self):
+        # two lists merge: the C that stays came from the other list, so B was removed and must be tried
+        doc, proposal = self.A + self.B + "H\n" + self.C, self.A + self.C
+        accepted = {proposal, self.B + self.C}
+        r = prove(doc, self.issue, lambda t: {"ok": t in accepted}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_the_only_list_with_that_label_is_the_same_list(self):
+        # the diff matches the blank line, so neither entry has a place in the proposal; there is still only one list
+        doc, proposal = "\n" + self.A + self.B, self.A + "\n"
+        r = prove(doc, self.issue, lambda t: {"ok": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", proposal))
+
+    def test_an_identical_copy_that_stays_needs_no_trial(self):
+        runs = []
+        r = prove(self.A + self.A + self.B, self.issue, lambda t: runs.append(t) or {"two": len(t.splitlines()) == 2},
+                  lambda *a: self.A + self.B, attempts=1)
+        self.assertEqual(r["status"], "proved")
+        self.assertNotIn(self.A + self.A, runs, "the removed entry has a copy that stays: nothing is tried in B's place")
+
+
 if __name__ == "__main__":
     unittest.main()

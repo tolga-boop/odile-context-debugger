@@ -1850,30 +1850,30 @@ def _proof_gap(document, candidate, issue, passes):
                     went.update((i, list(range(b1, b2))) for i in range(a1, a2))
         before, old_list = _entries(old)
         after, new_list = _entries(new)
+        labelled = lambda found, name: sorted({k[1] for k in found if not isinstance(k, str) and k[0] == name})  # noqa: E731
         for key, versions in before.items():
             if len(versions) < 2:
                 continue
+            # An entry is removed when its line has no place in the proposal. Counting the entries that stay does
+            # not show it: one of them can come from another list that merged in (sixth review).
+            gone = [_cut(line)[0] for n, line in versions if not went.get(n)]
+            if not gone:
+                continue  # every entry is still there, edited or not
             if isinstance(key, str):
                 survivors = after.get(key, [])
             else:
                 became = {new_list[j] for n, number in old_list.items() if number == key[1] for j in went.get(n, ()) if j in new_list}
-                survivors = [row for (name, number), rows in ((k, v) for k, v in after.items() if not isinstance(k, str))
-                             if name == key[0] and number in became for row in rows]
-            if len(survivors) >= len(versions):
-                continue  # nothing removed here: an entry that was only edited is still an entry
+                if not became and len(labelled(before, key[0])) == 1 and len(labelled(after, key[0])) == 1:
+                    # no line of the list has a place (the diff matched a blank line instead), but the page had one
+                    # list with this label and still has one: it is the same list (sixth review)
+                    became = set(labelled(after, key[0]))
+                survivors = [row for k, rows in after.items() if not isinstance(k, str) and k[0] == key[0] and k[1] in became
+                             for row in rows]
             if not survivors:
                 return "keep an entry for each duplicated link" if isinstance(key, str) else "keep one of the entries that share a label"
-            # entries are compared without their line endings: the last line of a file often has none
-            left, gone = Counter(_cut(line)[0] for _, line in survivors), []
-            for _, line in versions:
-                text = _cut(line)[0]
-                if left[text]:
-                    left[text] -= 1
-                else:
-                    gone.append(text)
             for removed in dict.fromkeys(gone):  # document order: the same probes on every run
                 if any(removed == _cut(line)[0] for _, line in survivors):
-                    continue  # an identical copy stays: nothing was lost
+                    continue  # an identical copy stays (entries are compared without line endings): nothing was lost
                 # every place a surviving entry holds (a check may care which comes first), as a line of its own
                 if any(passes("".join(new[:at] + [removed + _cut(line)[1]] + new[at + 1:])) for at, line in sorted(survivors)):
                     return "the check accepts different descriptions for the same entry"
