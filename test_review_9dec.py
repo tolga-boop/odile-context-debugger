@@ -360,14 +360,14 @@ class SecondReview(unittest.TestCase):
 class ThirdReview(unittest.TestCase):
     """Third pass by the same reviewer, on the code after the second round (9 Dec 2026)."""
 
-    def test_a_change_whose_undo_alters_no_byte_is_no_change(self):
-        # "a" -> "a\nx": the first line only gained its line ending, which any text with a second line has anyway
+    def test_a_change_whose_undo_alters_no_byte_is_left_alone(self):
+        # "a" -> "a\nx": the first line only gained its line ending, which any text with a second line has anyway.
+        # Its undo is not a trial (nothing would change), and it is not thrown out either: fourth pass, "a" -> "a\n\n"
+        # kept the needless blank line once the line ending had been written off first.
         r = prove("a", "Add x", lambda t: {"x": t.endswith("x")}, lambda *a: "a\nx")
         self.assertEqual((r["status"], r["candidate"], r["trimmed"]), ("proved", "a\nx", []))
-        lines, new = ["a"], ["a\n", "x"]
-        changes = debugger_fix._line_changes(lines, new)
-        keep, _ = debugger_fix._trim(lines, new, changes, lambda text: text.endswith("x"))
-        self.assertEqual([changes[k] for k in sorted(keep)], [(1, 1, 1, 2)], "only the added line is a change the tests need")
+        r = prove("a", "End the file with a newline", lambda t: {"newline": "\n" in t}, lambda *a: "a\n\n")
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "a\n"))
 
     def test_every_place_a_removed_entry_could_take_is_tried(self):
         doc = "- M: a\n- M: a\n- M: b\n"
@@ -430,6 +430,63 @@ class ThirdReview(unittest.TestCase):
             return "b" if feedback is None else None
         prove("a", "x", lambda t: {Sneaky("id"): t == "zzz"}, write)
         self.assertEqual([(type(f), f) for f in told[1]], [(str, "id")])
+
+
+class FourthReview(unittest.TestCase):
+    """Fourth pass by the same reviewer (9 Dec 2026): list identity when a whole list goes, line endings in entries, a
+    move that reads as many edits, a block too large to match, and a test name that breaks validation."""
+
+    issue = "Remove duplicate entries"
+
+    def test_a_deleted_list_does_not_pass_its_identity_to_the_next_one(self):
+        doc, proposal = "- M: a\n- M: b\nH\n- M: c\n", "H\n- M: c\n"
+        r = prove(doc, self.issue, lambda t: {"exact": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "keep one of the entries that share a label")
+
+    def test_a_list_keeps_its_survivor_when_another_list_goes(self):
+        doc, proposal = "- M: x\nH\n- M: a\n- M: b\n", "H\n- M: a\n"
+        r = prove(doc, self.issue, lambda t: {"exact": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_entries_that_differ_only_in_their_line_ending_are_the_same_entry(self):
+        r = prove("- M: a\n- M: a", self.issue, lambda t: {"one": len(t.splitlines()) == 1}, lambda *a: "- M: a\n", attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_a_removed_entry_is_tried_as_a_line_of_its_own(self):
+        # the removed entry had no line ending; in the survivor's place it must not be glued onto the next line
+        doc, proposal = "- M: a\n- Q: z\n- M: b", "- M: a\n- Q: z\n"
+        r = prove(doc, self.issue, lambda t: {"two": len(t.splitlines()) == 2}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_a_moved_line_among_repeated_runs_is_not_sixty_one_edits(self):
+        runs = [1] + [2] * 59 + [1_882]
+        lines = [f"run {n}\n" for n, size in enumerate(runs) for _ in range(size)]
+        moved = lines[1:] + lines[:1]
+        self.assertEqual(sum(x != y for x, y in zip(lines, moved)), 61)
+        self.assertLessEqual(len(debugger_fix._line_changes(lines, moved)), 2)
+
+    def test_a_block_too_large_to_match_says_so(self):
+        doc, proposal = "ab\n" * 20, "ac\n" * 21
+        r = prove(doc, "x", lambda t: {"exact": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertIn("could not be matched one to one", r["attempts"][0]["reason"])
+        self.assertNotIn("nothing alike", r["attempts"][0]["reason"])
+
+    def test_reading_the_result_cannot_crash_the_proof(self):
+        class Bad(str):
+            def strip(self, *a):
+                raise ValueError("no")
+        r = prove("a", "x", lambda t: {Bad("id"): False}, lambda *a: None)     # read with str's own method: a plain "id"
+        self.assertEqual((r["status"], [type(k) for k in r["runs"][0]["tests"]]), ("unproved", [str]))
+
+        class Items(dict):
+            def items(self):
+                raise RuntimeError("no")
+        never = lambda *a: self.fail("the writer must not run")  # noqa: E731
+        r = prove("a", "x", lambda t: Items(id=False), never)
+        self.assertEqual((r["status"], r["runs"]), ("inconclusive", [{"error": "RuntimeError"}]))
 
 
 if __name__ == "__main__":

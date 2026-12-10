@@ -864,19 +864,22 @@ def _opcodes(a, b):
     ma, mb = a[lo:len(a) - hi], b[lo:len(b) - hi]
     if len(ma) * len(mb) <= 4_000_000:
         middle = SequenceMatcher(None, ma, mb, autojunk=False).get_opcodes()
-    elif len(ma) == len(mb) and sum(x != y for x, y in zip(ma, mb)) <= 200:
-        # Still large, with both ends changed around a long middle and few places that differ: compare line for
-        # line. A correct edit script, the shortest one for edits made in place. (A moved line shifts every place
-        # after it, so it does not come here.)
-        middle, k = [], 0
-        while k < len(ma):
-            start, same = k, ma[k] == mb[k]
-            while k < len(ma) and (ma[k] == mb[k]) == same:
-                k += 1
-            middle.append(("equal" if same else "replace", start, k, start, k))
     else:
-        # Lines were added, removed or moved: let the matcher set popular lines aside. Correct, not always shortest.
+        # Still large: both ends changed around a long middle. The matcher, with popular lines set aside, reads moves
+        # and added or removed lines; comparing line for line reads edits made in place, where the matcher sees
+        # nothing in a page of repeated lines. Both are correct edit scripts; the one that changes fewer lines is used
+        # (fourth review: a moved line among repeated runs read as 61 edits line for line).
         middle = SequenceMatcher(None, ma, mb, autojunk=True).get_opcodes()
+        if len(ma) == len(mb) and sum(x != y for x, y in zip(ma, mb)) <= 200:
+            inplace, k = [], 0
+            while k < len(ma):
+                start, same = k, ma[k] == mb[k]
+                while k < len(ma) and (ma[k] == mb[k]) == same:
+                    k += 1
+                inplace.append(("equal" if same else "replace", start, k, start, k))
+            touched = lambda ops: sum(max(i2 - i1, j2 - j1) for op, i1, i2, j1, j2 in ops if op != "equal")  # noqa: E731
+            if touched(inplace) < touched(middle):
+                middle = inplace
     ops = [("equal", 0, lo, 0, lo)] if lo else []
     ops += [(op, i1 + lo, i2 + lo, j1 + lo, j2 + lo) for op, i1, i2, j1, j2 in middle]
     if hi:
@@ -1767,8 +1770,9 @@ def _assemble(lines, new, changes, keep):
 
 def _trim(lines, new, changes, passes):
     """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
-    and again until undoing any one kept change makes a test fail: dropping one change can make an earlier one
-    needless. Returns the changes still kept and the original line numbers of the dropped ones."""
+    and again until undoing any one kept change either makes a test fail or alters no byte of the text: dropping one
+    change can make an earlier one needless. Returns the changes still kept and the original line numbers of the
+    dropped ones."""
     keep, trimmed, original = set(range(len(changes))), [], "".join(lines)
     current, again = _assemble(lines, new, changes, keep), True
     while again:
@@ -1776,9 +1780,11 @@ def _trim(lines, new, changes, passes):
         for k in sorted(keep):
             trial = _assemble(lines, new, changes, keep - {k})
             if trial == current:
-                keep.discard(k)  # undoing it alters no byte (a line ending any following line brings back): no change
-                again = True
-            elif trial != original and passes(trial):
+                # Undoing it alters no byte (a line ending that any following line brings back). Not a trial, and not
+                # thrown out either: "a" -> "a\n\n" kept its needless blank line once that line ending had been
+                # written off first (fourth review); with it in place, undoing the blank line is tried and passes.
+                continue
+            if trial != original and passes(trial):
                 keep.discard(k)
                 i1, i2 = changes[k][:2]
                 trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
@@ -1787,33 +1793,41 @@ def _trim(lines, new, changes, passes):
 
 
 def _unshown(changes, keep):
-    """A reason when a kept stretch changes its number of lines with nothing alike between old and new. Nothing says
+    """A reason when a stretch still kept after trimming changes its number of lines and its old and new lines could
+    not be matched one to one: nothing alike, or more than 400 line pairs, which _split does not search. Nothing says
     which of its lines were replaced and which only removed or added, and no set of trials settles it (9 Dec 2026
     reviews: "a / b" -> "x" passed a first-line check with b put back after x, and a one-line check with a or b alone),
     so such a stretch is never certified."""
     if any(_uneven(changes[k]) for k in keep):
-        return "a rewritten stretch changes its number of lines with nothing alike: change lines in place, and add or remove whole lines"
+        return ("a rewritten stretch changes its number of lines and its lines could not be matched one to one: "
+                "change lines in place, and add or remove whole lines")
     return None
+
+
+_ENTRY_LINK = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
+_ENTRY_LABEL = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
 
 
 def _entries(lines):
     """List entries that can be duplicates of each other: by their leading link anywhere in the page, or by their
-    leading label within one list (a paragraph or heading ends the list). key -> [(line index, line)]."""
-    link = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
-    label = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
-    found, run, lists = {}, 0, {}
+    leading label within one list (a paragraph or heading ends the list). key -> [(line index, line)]; a link's key
+    is its text, a label's key is (label, number of the list)."""
+    found, run = {}, 0
     for n, line in enumerate(lines):
         if not re.match(r"\s*[-*+]\s", line):
             run += bool(line.strip()) and not line[0].isspace()
-        elif m := link.match(line):
+        elif m := _ENTRY_LINK.match(line):
             found.setdefault(m[1], []).append((n, line))
-        elif m := label.match(line):
-            name = m[1].lower()
-            seen = lists.setdefault(name, [])  # the lists that carry this label, in order: text added above a list
-            if run not in seen:                # must not make it another list
-                seen.append(run)
-            found.setdefault((name, seen.index(run)), []).append((n, line))
+        elif m := _ENTRY_LABEL.match(line + "\n"):
+            found.setdefault((m[1].lower(), run), []).append((n, line))
     return found
+
+
+def _cut(line):
+    """(text, line ending) of one line."""
+    if line.endswith("\r\n"):
+        return line[:-2], "\r\n"
+    return (line[:-1], line[-1]) if line and line[-1] in _LINE_ENDS else (line, "")
 
 
 def _proof_gap(document, candidate, issue, passes):
@@ -1821,24 +1835,42 @@ def _proof_gap(document, candidate, issue, passes):
     old, start = _body(document)
     new = candidate.splitlines(True)
     if _REPEAT_ISSUE.search(issue):
-        after = _entries(new)
+        # Where each original line went: a label's list is followed through the edit by its own lines, not by its
+        # number among the lists (fourth review: with a whole list deleted, the next list with that label passed for
+        # its survivor).
+        went = {}
+        for op, i1, i2, j1, j2 in _opcodes(old, new):
+            if op == "equal":
+                went.update((i1 + k, [j1 + k]) for k in range(i2 - i1))
+            elif op == "replace":
+                for a1, a2, b1, b2 in _split(old, new, i1, i2, j1, j2):
+                    went.update((i, list(range(b1, b2))) for i in range(a1, a2))
+        links = {key: rows for key, rows in _entries(new).items() if isinstance(key, str)}
         for key, versions in _entries(old).items():
-            survivors = after.get(key, [])
-            if len(versions) < 2 or len(survivors) >= len(versions):
+            if len(versions) < 2:
+                continue
+            if isinstance(key, str):
+                survivors = links.get(key, [])
+            else:
+                places = sorted({j for n, _ in versions for j in went.get(n, ())})
+                survivors = [(j, new[j]) for j in places if (m := _ENTRY_LABEL.match(new[j] + "\n")) and m[1].lower() == key[0]]
+            if len(survivors) >= len(versions):
                 continue  # nothing removed here: an entry that was only edited is still an entry
             if not survivors:
                 return "keep an entry for each duplicated link" if isinstance(key, str) else "keep one of the entries that share a label"
-            left, gone = Counter(line for _, line in survivors), []
+            # entries are compared without their line endings: the last line of a file often has none
+            left, gone = Counter(_cut(line)[0] for _, line in survivors), []
             for _, line in versions:
-                if left[line]:
-                    left[line] -= 1
+                text = _cut(line)[0]
+                if left[text]:
+                    left[text] -= 1
                 else:
-                    gone.append(line)
+                    gone.append(text)
             for removed in dict.fromkeys(gone):  # document order: the same probes on every run
-                if any(removed == line for _, line in survivors):
+                if any(removed == _cut(line)[0] for _, line in survivors):
                     continue  # an identical copy stays: nothing was lost
-                # every place a surviving entry holds: a check may care which one comes first (9 Dec 2026, third review)
-                if any(passes("".join(new[:at] + [removed] + new[at + 1:])) for at, _ in survivors):
+                # every place a surviving entry holds (a check may care which comes first), as a line of its own
+                if any(passes("".join(new[:at] + [removed + _cut(line)[1]] + new[at + 1:])) for at, line in survivors):
                     return "the check accepts different descriptions for the same entry"
     formatting = _TICKS_ISSUE.search(issue) and not _correction(issue)
     if formatting and document.replace("`", "") != candidate.replace("`", ""):
@@ -1915,8 +1947,9 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     names of the tests that still fail, or one Note: the debugger's own reason for refusing an edit that passed. The
     writer may be a model, a person or propose(). check(text) runs the team's tests on a disposable copy and returns
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
-    test, undoing any one of its line changes makes a test fail (a rewrite that changes its number of lines with
-    nothing alike is refused instead), the original fails again and the proposal passes again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
+    test, undoing any one of its line changes makes a test fail or alters no byte (a rewrite that changes its number
+    of lines and cannot be matched line to line is refused instead), the original fails again and the proposal passes
+    again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
@@ -1925,18 +1958,13 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     def observe(text):
         try:
             result = check(text)
-        except Exception as exc:  # noqa: BLE001 - the team's check may fail arbitrarily
+            pairs = list(result.items()) if isinstance(result, dict) else []
+            # names are read with str's own method: a subclass can neither pose as a Note nor break the reading
+            tests = {str.__str__(k): v for k, v in pairs if isinstance(k, str) and type(v) is bool}
+        except Exception as exc:  # noqa: BLE001 - the team's check, or what it returns, may fail arbitrarily
             runs.append({"error": type(exc).__name__})
             return None
-        if (
-            not isinstance(result, dict)
-            or not result
-            or not all(isinstance(k, str) and k.strip() and type(v) is bool for k, v in result.items())
-        ):
-            runs.append({"invalid": True})
-            return None
-        tests = {str.__str__(k): v for k, v in result.items()}  # plain built-in names: an id can never pose as a Note
-        if len(tests) != len(result):
+        if not pairs or len(tests) != len(pairs) or not all(k.strip() for k in tests):
             runs.append({"invalid": True})
             return None
         runs.append({"sha256": _digest(text), "tests": dict(tests)})
@@ -2022,7 +2050,7 @@ def repair(document, issue, check, write=None, *, attempts=2):
     """The debugger's own edit first, then the writer, each under prove() with the team's test (9 Dec 2026).
 
     propose()'s edit is kept when proved (one attempt, no retry). The writer, if any, is asked only when that edit is
-    missing or was refused by the tests, with prove()'s usual one retry, and only while the check still gives the
+    missing or ended "unproved" (the tests or a preservation check refused it), with prove()'s usual one retry, and only while the check still gives the
     original the results it gave at the start. Nothing more is asked when the original already passes or when any
     run of the check during the rule edit was inconclusive. The report adds proposer ("rules", "writer" or None) and rules (what became of
     the rule edit). Post hoc on the fresh sets 4 and 5 this kept every writer repair, added one (a rule fix that was
