@@ -1808,6 +1808,14 @@ _ENTRY_LINK = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
 _ENTRY_LABEL = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
 
 
+def _ends_list(line):
+    """A paragraph or heading, after which a following bullet starts another list. Indented text continues the entry
+    above it; a heading set in by one space does not (eighth review: " # H" let a list below it pass for the list above)."""
+    if not line.strip() or re.match(r"\s*[-*+]\s", line):
+        return False
+    return not line[0].isspace() or bool(re.match(r" #{1,6}(?:\s|$)", line))
+
+
 def _entries(lines):
     """List entries that can be duplicates of each other: by their leading link anywhere in the page, or by their
     leading label within one list (a paragraph or heading ends the list). Returns (key -> [(line index, line)],
@@ -1815,7 +1823,7 @@ def _entries(lines):
     found, lists, run = {}, {}, 0
     for n, line in enumerate(lines):
         if not re.match(r"\s*[-*+]\s", line):
-            run += bool(line.strip()) and not line[0].isspace()
+            run += _ends_list(line)
             continue
         lists[n] = run
         if m := _ENTRY_LINK.match(line):
@@ -1875,7 +1883,15 @@ def _proof_gap(document, candidate, issue, passes):
                     # correct edit whose survivor has no matched line is refused. The guard may refuse; it must not
                     # certify.
                     there = labelled(after, key[0])[0]
-                    if not any(new_list.get(j) == there for n, number in old_list.items() if number != key[1] for j in went.get(n, ())):
+                    fed = any(new_list.get(j) == there for n, number in old_list.items() if number != key[1] for j in went.get(n, ()))
+                    # ... and unless a paragraph or heading that stayed lies between (eighth review: "A B / H" ->
+                    # "H / C" put the only list after the heading the deleted list stood before).
+                    mine = [n for n, number in old_list.items() if number == key[1]]
+                    stops = [(n, went[n][0]) for n, line in enumerate(old)
+                             if _ends_list(line) and len(went.get(n, ())) == 1 and line == new[went[n][0]]]
+                    low = max((j for n, j in stops if n < min(mine)), default=-1)
+                    high = min((j for n, j in stops if n > max(mine)), default=len(new))
+                    if not fed and all(low < j < high for j, number in new_list.items() if number == there):
                         became = {there}
                 survivors = [row for k, rows in after.items() if not isinstance(k, str) and k[0] == key[0] and k[1] in became
                              for row in rows]
@@ -1910,7 +1926,8 @@ def _proof_gap(document, candidate, issue, passes):
     if start and re.search(r"parse|syntax|malformed|fails? to load", issue, re.I):
         new_lines, new_start = _body(candidate)
         for line in old[1:start - 1]:
-            match = re.fullmatch(r"( *[\w.-]+: +)(\S.*)", line.rstrip("\r\n"))
+            # a key may be quoted (eighth review: "'x': a: b" went unguarded)
+            match = re.fullmatch(r"""( *(?:[\w.-]+|'[^'\r\n]*'|"[^"\r\n]*"): +)(\S.*)""", line.rstrip("\r\n"))
             if not match or line in new_lines[1:new_start - 1]:
                 continue
             prefix, value = match.groups()

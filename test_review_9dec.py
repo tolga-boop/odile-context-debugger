@@ -565,5 +565,38 @@ class SeventhReview(unittest.TestCase):
         self.assertEqual(r["attempts"][0]["reason"], "keep one of the entries that share a label")
 
 
+class EighthReview(unittest.TestCase):
+    """Eighth pass (9 Dec 2026): no false proof found in the proof path itself; these were in the side guards."""
+
+    A, B, C, H = "- M: a\n", "- M: b\n", "- M: c\n", "H\n"
+    issue = "Remove duplicate entries"
+    none_left = "keep one of the entries that share a label"
+
+    def test_a_list_beyond_a_heading_that_stayed_is_not_the_deleted_list(self):
+        doc, proposal = self.A + self.B + self.H, self.H + self.C
+        accepted = {proposal, self.A + self.B + self.H + self.C}
+        r = prove(doc, self.issue, lambda t: {"ok": t in accepted}, lambda *a: proposal, attempts=1)
+        self.assertEqual((r["status"], r["attempts"][0]["reason"]), ("unproved", self.none_left))
+
+    def test_a_heading_indented_by_a_space_still_ends_a_list(self):
+        heading = " # H\n"
+        doc, proposal = self.A + self.B + heading + self.C, heading + self.C
+        r = prove(doc, self.issue, lambda t: {"ok": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual((r["status"], r["attempts"][0]["reason"]), ("unproved", self.none_left))
+        nested = "- M: a\n  # not a heading here\n- M: a\n"            # deeper indentation continues the entry
+        r = prove(nested, self.issue, lambda t: {"one": t.count("- M:") == 1}, lambda *a: "- M: a\n  # not a heading here\n", attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_a_quoted_yaml_key_is_still_a_field_whose_value_must_stay(self):
+        doc = "---\n'x': a: b\n---\n"
+        changed, quoted = "---\n'x': c\n---\n", "---\n'x': 'a: b'\n---\n"
+        check = lambda t: {"ok": t in (changed, quoted)}  # noqa: E731
+        r = prove(doc, "Fix malformed YAML syntax", check, lambda *a: changed, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "preserve the original YAML field value when repairing its quoting")
+        r = prove(doc, "Fix malformed YAML syntax", check, lambda *a: quoted, attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+
 if __name__ == "__main__":
     unittest.main()
