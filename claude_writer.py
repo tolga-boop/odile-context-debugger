@@ -4,6 +4,11 @@ Tools, MCP servers and settings are off and it runs in an empty temporary folder
 document, the complaint and, on a retry, the names of failing tests or prove()'s own reason for refusing an edit that
 passed. It answers with exact edits; each edit's old text must occur exactly once in that document and no two may
 overlap, so the rest of the document stays byte for byte. Not imported by debugger_fix: the core stays offline.
+
+The model is invited to give its best guess when the page does not hold the answer (10 Dec 2026). Under prove() a
+wrong guess costs one failed check and an abstention costs the fix: told to answer [] in that case, it made no edit on
+8 of 14 broken links we had measured, and invited to guess, 13 of its 14 first answers passed the team's test. The
+same prompt without a check also "fixes" pages that are not broken (14 of 14 there): use this writer only under a check.
 """
 
 import json
@@ -14,7 +19,7 @@ import tempfile
 PROMPT = """You fix documentation bugs. Below are one Markdown document and one user's complaint about it.
 Reply with only a JSON array of edits that fix the complaint, each {{"old": "...", "new": "..."}}. Copy each old text
 exactly from the document, long enough to occur exactly once. Use the fewest and smallest edits; change nothing else.
-Reply [] if no change is warranted or if the right fix needs information that is not in the document.
+Reply [] only if no change is warranted. If the right fix needs information that is not in the document, give your best guess.
 {feedback}
 Complaint: {issue}
 
