@@ -611,6 +611,14 @@ class NinthReview(unittest.TestCase):
         r = prove(Text("a\n\n"), "x", lambda t: {"ok": t == "b\n\n"}, lambda *a: "b\n\n", attempts=1)
         self.assertEqual((r["status"], r["lines"]), ("proved", [1]))
 
+    def test_the_check_is_handed_the_original_it_was_given(self):
+        # tenth pass: reading the document as plain text must not put a copy in front of the check
+        class Text(str):
+            pass
+        never = lambda *a: self.fail("the writer must not run: the original passes")  # noqa: E731
+        r = prove(Text(""), "Edit text", lambda t: {"ok": type(t) is Text or t == "x"}, never, attempts=1)
+        self.assertEqual(r["status"], "already passing")
+
     def test_a_writer_is_asked_whatever_its_truth_value(self):
         calls = []
 

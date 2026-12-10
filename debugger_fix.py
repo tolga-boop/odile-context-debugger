@@ -1960,7 +1960,7 @@ _ATTEMPTS = "attempts must be 1 or 2: one proposal and at most one retry"
 
 
 def _digest(text):
-    return sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return sha256(str.encode(str.__str__(text), "utf-8", "surrogatepass")).hexdigest()
 
 
 def _encodable(text):
@@ -1985,8 +1985,9 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
-    if isinstance(document, str):
-        document = str.__str__(document)  # plain text: the check and the line accounting must read the same lines
+    # The check is handed the original exactly as given; the line accounting reads a plain copy of its text, so a str
+    # subclass can change neither (ninth and tenth reviews).
+    text = str.__str__(document) if isinstance(document, str) else document
     runs, tries, trials = [], [], []
 
     def observe(text):
@@ -2018,7 +2019,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         return report("inconclusive", reason=_NO_ORIGINAL[1])
     if all(original.values()):
         return report("already passing")
-    lines = document.splitlines(True)
+    lines = text.splitlines(True)
     failing = sorted(k for k, v in original.items() if not v)
 
     def passes(text):
@@ -2043,7 +2044,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
             # plain text, whatever type the writer returned (ninth review: a str subclass with its own splitlines()
             # showed the check two added lines and the trimming none)
             candidate = str.__str__(candidate)
-        if not isinstance(candidate, str) or candidate == document or not _encodable(candidate):
+        if not isinstance(candidate, str) or candidate == text or not _encodable(candidate):
             tries.append({"proposal": None})
             feedback = failing  # the team's test still fails: the one retry is told which tests, nothing else
             continue
@@ -2077,7 +2078,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                     result = observe(candidate)
                     if not result or result.keys() != original.keys() or not all(result.values()):
                         return report("inconclusive", reason="the trimmed proposal did not pass again")
-                gap = gap or _proof_gap(document, candidate, issue, passes)
+                gap = gap or _proof_gap(text, candidate, issue, passes)
             except _Unjudged as stop:
                 return report("inconclusive", reason=str(stop))
             if gap:
