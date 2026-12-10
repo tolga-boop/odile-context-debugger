@@ -238,11 +238,16 @@ class SameRecordOnEveryRun(unittest.TestCase):
 class SecondReview(unittest.TestCase):
     """The same reviewer read the fixes above and found these in them (9 Dec 2026, second pass)."""
 
-    def test_a_removed_line_is_tried_after_the_new_lines_too(self):
-        # "a / b" -> "x": nothing is alike, so nothing says which line was replaced. Putting b back after x passes.
-        r = prove("a\nb\n", "Correct the first line", lambda t: {"first": t.startswith("x\n")}, lambda *a: "x\n", attempts=1)
-        self.assertEqual(r["status"], "unproved")
-        self.assertIn("removed line put back", r["attempts"][0]["reason"])
+    def test_a_stretch_that_changes_its_length_with_nothing_alike_is_never_certified(self):
+        # "a / b" -> "x": nothing says which line was replaced and which removed. Second pass: "x / b" passes too.
+        # Third pass: with a check that counts lines, "a" or "b" alone pass as well, so the rewrite itself is unshown.
+        for check in (lambda t: {"first": t.startswith("x\n")}, lambda t: {"one": len(t.splitlines()) == 1}):
+            r = prove("a\nb\n", "Correct the first line", check, lambda *a: "x\n", attempts=1)
+            self.assertEqual(r["status"], "unproved")
+            self.assertIn("changes its number of lines", r["attempts"][0]["reason"])
+        runs = []
+        prove("a\nb\n", "x", lambda t: runs.append(1) or {"one": len(t.splitlines()) == 1}, lambda *a: "x\n", attempts=1)
+        self.assertEqual(len(runs), 3, "original twice and the proposal: the refusal costs no trial run")
 
     def test_a_change_made_needless_by_a_later_drop_is_dropped_too(self):
         doc, full = "a0\nb0\nc0\n", "a1\nb1\nc1\n"
@@ -350,6 +355,81 @@ class SecondReview(unittest.TestCase):
         run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout=reply, stderr="")  # noqa: E731
         self.assertIsNone(claude_writer(run=run)("aaa", "x", None))
         self.assertEqual(claude_writer(run=run)("aab", "x", None), "Xb")
+
+
+class ThirdReview(unittest.TestCase):
+    """Third pass by the same reviewer, on the code after the second round (9 Dec 2026)."""
+
+    def test_a_change_whose_undo_alters_no_byte_is_no_change(self):
+        # "a" -> "a\nx": the first line only gained its line ending, which any text with a second line has anyway
+        r = prove("a", "Add x", lambda t: {"x": t.endswith("x")}, lambda *a: "a\nx")
+        self.assertEqual((r["status"], r["candidate"], r["trimmed"]), ("proved", "a\nx", []))
+        lines, new = ["a"], ["a\n", "x"]
+        changes = debugger_fix._line_changes(lines, new)
+        keep, _ = debugger_fix._trim(lines, new, changes, lambda text: text.endswith("x"))
+        self.assertEqual([changes[k] for k in sorted(keep)], [(1, 1, 1, 2)], "only the added line is a change the tests need")
+
+    def test_every_place_a_removed_entry_could_take_is_tried(self):
+        doc = "- M: a\n- M: a\n- M: b\n"
+        check = lambda t: {"two, a first": t.count("- M:") == 2 and t.startswith("- M: a\n")}  # noqa: E731
+        r = prove(doc, "Remove duplicate entries", check, lambda *a: "- M: a\n- M: a\n", attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_an_edited_survivor_is_still_the_entry_that_stays(self):
+        doc, fixed = "- M: aa\n- M: b\n", "- M: a\n"
+        r = prove(doc, "Remove duplicate entries", lambda t: {"exact": t == fixed}, lambda *a: fixed, attempts=1)
+        self.assertEqual(r["status"], "proved")
+        moved = "Intro.\n\n- M: a\n"                                   # a paragraph added above: still the same list
+        r = prove("- M: a\n- M: a\n", "Remove duplicate entries", lambda t: {"exact": t == moved}, lambda *a: moved, attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_a_trial_that_would_merge_two_lines_is_not_built(self):
+        with self.assertRaises(debugger_fix._Unjudged):                  # a blank line put back after a bare CR is a CRLF
+            debugger_fix._assemble(["a\r\n", "\n"], ["a\r"], [(0, 1, 0, 1), (1, 2, 1, 1)], {0})
+        r = prove("a\r\n\n", "x", lambda t: {"bare": not t.startswith("a\r\n")}, lambda *a: "a\r")
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertIn("merge", r["reason"])
+
+    def test_a_moved_line_in_a_long_page_is_two_changes(self):
+        lines = [f"line {n}\n" for n in range(2_001)]
+        doc, moved = "".join(lines), "".join(lines[1:] + lines[:1])
+        self.assertLessEqual(len(debugger_fix._line_changes(lines, lines[1:] + lines[:1])), 2)
+        r = prove(doc, "Move the first line to the end", lambda t: {"moved": t == moved}, lambda *a: moved, attempts=1)
+        self.assertEqual(r["status"], "proved")
+
+    def test_each_proposal_has_its_own_trial_runs(self):
+        doc = "- [x](a) one\n- [x](a) two\nz0\n"
+        proposal = "- [x](a) one\nz1\n"
+        saved, debugger_fix.MAX_TRIAL_RUNS = debugger_fix.MAX_TRIAL_RUNS, 3
+        try:
+            r = prove(doc, "Remove duplicate entries", lambda t: {"one": t.count("[x]") == 1}, lambda *a: proposal)
+        finally:
+            debugger_fix.MAX_TRIAL_RUNS = saved
+        self.assertEqual(r["status"], "unproved", r.get("reason"))
+        self.assertEqual(len(r["attempts"]), 2)
+
+    def test_a_changed_check_is_not_run_again_before_the_writer(self):
+        calls = []
+
+        def check(t):
+            calls.append(1)
+            return {"id": False} if len(calls) <= 3 else {"other": False}
+        never = lambda *a: self.fail("the writer must not be asked")  # noqa: E731
+        r = repair("Use old-id.\n", "replace old-id with new-id", check, never)
+        self.assertEqual((r["status"], len(calls)), ("inconclusive", 4))
+
+    def test_a_test_name_with_its_own_idea_of_str_is_still_a_plain_name(self):
+        class Sneaky(str):
+            def __str__(self):
+                return debugger_fix.Note("x")
+        told = []
+
+        def write(d, i, feedback):
+            told.append(feedback)
+            return "b" if feedback is None else None
+        prove("a", "x", lambda t: {Sneaky("id"): t == "zzz"}, write)
+        self.assertEqual([(type(f), f) for f in told[1]], [(str, "id")])
 
 
 if __name__ == "__main__":

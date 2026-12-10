@@ -864,9 +864,10 @@ def _opcodes(a, b):
     ma, mb = a[lo:len(a) - hi], b[lo:len(b) - hi]
     if len(ma) * len(mb) <= 4_000_000:
         middle = SequenceMatcher(None, ma, mb, autojunk=False).get_opcodes()
-    elif len(ma) == len(mb):
-        # Still large, with both ends changed around a long middle and no line added or removed overall: compare line
-        # for line. A correct edit script, the shortest one for edits made in place.
+    elif len(ma) == len(mb) and sum(x != y for x, y in zip(ma, mb)) <= 200:
+        # Still large, with both ends changed around a long middle and few places that differ: compare line for
+        # line. A correct edit script, the shortest one for edits made in place. (A moved line shifts every place
+        # after it, so it does not come here.)
         middle, k = [], 0
         while k < len(ma):
             start, same = k, ma[k] == mb[k]
@@ -874,7 +875,7 @@ def _opcodes(a, b):
                 k += 1
             middle.append(("equal" if same else "replace", start, k, start, k))
     else:
-        # Lines were added or removed as well: let the matcher set popular lines aside. Correct, not always shortest.
+        # Lines were added, removed or moved: let the matcher set popular lines aside. Correct, not always shortest.
         middle = SequenceMatcher(None, ma, mb, autojunk=True).get_opcodes()
     ops = [("equal", 0, lo, 0, lo)] if lo else []
     ops += [(op, i1 + lo, i2 + lo, j1 + lo, j2 + lo) for op, i1, i2, j1, j2 in middle]
@@ -1745,18 +1746,23 @@ def _size(changes):
     return sum(max(c[1] - c[0], c[3] - c[2]) if _uneven(c) else 1 for c in changes)
 
 
-def _assemble(lines, new, changes, keep, swap=None):
-    """The document with the kept changes applied; swap = (k, lines) puts other lines in place of change k's. A line
-    that lost its line ending and is no longer last gets the document's ending back, so a restored line is never
-    glued onto the one before it."""
+def _assemble(lines, new, changes, keep):
+    """The document with the kept changes applied. A line that lost its line ending and is no longer last gets the
+    document's ending back, so a restored line is never glued onto the one before it; a trial whose lines would
+    still run together is not built (_Unjudged)."""
     out, at = [], 0
     for k, (i1, i2, j1, j2) in enumerate(changes):
         out += lines[at:i1]
-        out += swap[1] if swap and swap[0] == k else new[j1:j2] if k in keep else lines[i1:i2]
+        out += new[j1:j2] if k in keep else lines[i1:i2]
         at = i2
     out += lines[at:]
     eol = next((s[len(s.rstrip("\r\n")):] for s in lines if s[-1:] in "\r\n" and s), "\n")
-    return "".join(s if n == len(out) - 1 or (s and s[-1] in _LINE_ENDS) else s + eol for n, s in enumerate(out))
+    out = [s if n == len(out) - 1 or (s and s[-1] in _LINE_ENDS) else s + eol for n, s in enumerate(out)]
+    text = "".join(out)
+    if text.splitlines(True) != out:
+        # e.g. a blank line put back after a line that now ends in a bare CR: the two would read as one CRLF line
+        raise _Unjudged("a trial version would merge two lines into one")
+    return text
 
 
 def _trim(lines, new, changes, passes):
@@ -1769,7 +1775,10 @@ def _trim(lines, new, changes, passes):
         again = False
         for k in sorted(keep):
             trial = _assemble(lines, new, changes, keep - {k})
-            if trial not in (original, current) and passes(trial):
+            if trial == current:
+                keep.discard(k)  # undoing it alters no byte (a line ending any following line brings back): no change
+                again = True
+            elif trial != original and passes(trial):
                 keep.discard(k)
                 i1, i2 = changes[k][:2]
                 trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
@@ -1777,21 +1786,13 @@ def _trim(lines, new, changes, passes):
     return keep, trimmed
 
 
-def _unshown(lines, new, changes, keep, passes):
-    """A reason when a kept stretch removes or adds more lines than it replaces and the tests also pass with one removed
-    line put back (anywhere among the stretch's new lines), or without one added line: the tests do not show that
-    every one of those lines had to change."""
-    for k in sorted(keep):
-        if not _uneven(changes[k]):
-            continue
-        i1, i2, j1, j2 = changes[k]
-        if i2 - i1 > j2 - j1:
-            for i in range(i1, i2):
-                for at in range(j1, j2 + 1):
-                    if passes(_assemble(lines, new, changes, keep, (k, new[j1:at] + lines[i:i + 1] + new[at:j2]))):
-                        return "the tests also pass with a removed line put back: remove only what the complaint names"
-        elif any(passes(_assemble(lines, new, changes, keep, (k, new[j1:j] + new[j + 1:j2]))) for j in range(j1, j2)):
-            return "the tests also pass without an added line: add only what the complaint needs"
+def _unshown(changes, keep):
+    """A reason when a kept stretch changes its number of lines with nothing alike between old and new. Nothing says
+    which of its lines were replaced and which only removed or added, and no set of trials settles it (9 Dec 2026
+    reviews: "a / b" -> "x" passed a first-line check with b put back after x, and a one-line check with a or b alone),
+    so such a stretch is never certified."""
+    if any(_uneven(changes[k]) for k in keep):
+        return "a rewritten stretch changes its number of lines with nothing alike: change lines in place, and add or remove whole lines"
     return None
 
 
@@ -1800,14 +1801,18 @@ def _entries(lines):
     leading label within one list (a paragraph or heading ends the list). key -> [(line index, line)]."""
     link = re.compile(r"^\s*[-*+]\s+\**(\[[^\]]+\]\([^)]+\))")
     label = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
-    found, run = {}, 0
+    found, run, lists = {}, 0, {}
     for n, line in enumerate(lines):
         if not re.match(r"\s*[-*+]\s", line):
             run += bool(line.strip()) and not line[0].isspace()
         elif m := link.match(line):
             found.setdefault(m[1], []).append((n, line))
         elif m := label.match(line):
-            found.setdefault((run, m[1].lower()), []).append((n, line))
+            name = m[1].lower()
+            seen = lists.setdefault(name, [])  # the lists that carry this label, in order: text added above a list
+            if run not in seen:                # must not make it another list
+                seen.append(run)
+            found.setdefault((name, seen.index(run)), []).append((n, line))
     return found
 
 
@@ -1816,25 +1821,25 @@ def _proof_gap(document, candidate, issue, passes):
     old, start = _body(document)
     new = candidate.splitlines(True)
     if _REPEAT_ISSUE.search(issue):
-        # Which entries the proposal left in place, by position: counting equal lines over the whole page missed a
-        # different item removed while two identical ones stayed (9 Dec 2026, second review).
-        stays = {}
-        for op, i1, i2, j1, j2 in _opcodes(old, new):
-            if op == "equal":
-                stays.update(zip(range(i1, i2), range(j1, j2)))
         after = _entries(new)
         for key, versions in _entries(old).items():
-            gone = [line for n, line in versions if n not in stays]
-            if len(versions) < 2 or not gone or len(after.get(key, ())) >= len(versions):
-                continue  # nothing removed here: an entry that was edited is still an entry
-            kept = [(stays[n], line) for n, line in versions if n in stays]
-            if not kept:
+            survivors = after.get(key, [])
+            if len(versions) < 2 or len(survivors) >= len(versions):
+                continue  # nothing removed here: an entry that was only edited is still an entry
+            if not survivors:
                 return "keep an entry for each duplicated link" if isinstance(key, str) else "keep one of the entries that share a label"
+            left, gone = Counter(line for _, line in survivors), []
+            for _, line in versions:
+                if left[line]:
+                    left[line] -= 1
+                else:
+                    gone.append(line)
             for removed in dict.fromkeys(gone):  # document order: the same probes on every run
-                if all(removed != line for _, line in kept):  # an identical copy stays: nothing was lost
-                    at = kept[0][0]
-                    if passes("".join(new[:at] + [removed] + new[at + 1:])):
-                        return "the check accepts different descriptions for the same entry"
+                if any(removed == line for _, line in survivors):
+                    continue  # an identical copy stays: nothing was lost
+                # every place a surviving entry holds: a check may care which one comes first (9 Dec 2026, third review)
+                if any(passes("".join(new[:at] + [removed] + new[at + 1:])) for at, _ in survivors):
+                    return "the check accepts different descriptions for the same entry"
     formatting = _TICKS_ISSUE.search(issue) and not _correction(issue)
     if formatting and document.replace("`", "") != candidate.replace("`", ""):
         restored = list(new)
@@ -1910,8 +1915,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     names of the tests that still fail, or one Note: the debugger's own reason for refusing an edit that passed. The
     writer may be a model, a person or propose(). check(text) runs the team's tests on a disposable copy and returns
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
-    test, undoing any one of its line changes makes a test fail, the original fails again and the proposal passes
-    again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
+    test, undoing any one of its line changes makes a test fail (a rewrite that changes its number of lines with
+    nothing alike is refused instead), the original fails again and the proposal passes again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
@@ -1930,7 +1935,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         ):
             runs.append({"invalid": True})
             return None
-        tests = {str(k): v for k, v in result.items()}  # plain names: a test id can never pose as a Note
+        tests = {str.__str__(k): v for k, v in result.items()}  # plain built-in names: an id can never pose as a Note
         if len(tests) != len(result):
             runs.append({"invalid": True})
             return None
@@ -1943,12 +1948,12 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     original = observe(document)
     if not original:
         return report("inconclusive", reason=_NO_ORIGINAL[0])
-    if observe(document) != original:
-        return report("inconclusive", reason=_NO_ORIGINAL[1])
     if _baseline is not None and original != _baseline:
         # 9 Dec 2026 review: after an inconclusive rule edit, repair() proved the writer's edit against a check that
-        # had lost a test in between.
+        # had lost a test in between. Decided on this first run: the check is not run again.
         return report("inconclusive", reason="the check gave other results than at the start of this repair")
+    if observe(document) != original:
+        return report("inconclusive", reason=_NO_ORIGINAL[1])
     if all(original.values()):
         return report("already passing")
     lines = document.splitlines(True)
@@ -1989,9 +1994,10 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                 tries[-1]["reason"] = gap
                 feedback = [Note(gap)]
                 continue
+            trials.clear()  # the ceiling is per proposal
             try:
                 keep, trimmed = _trim(lines, new, changes, passes)
-                gap = _unshown(lines, new, changes, keep, passes)
+                gap = _unshown(changes, keep)
                 if trimmed and not gap:
                     candidate = _assemble(lines, new, changes, keep)
                     result = observe(candidate)
