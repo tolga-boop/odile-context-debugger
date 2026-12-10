@@ -1810,17 +1810,19 @@ _ENTRY_LABEL = re.compile(r"^\s*[-*+]\s+[`*]*([\w-]+):[`*]*\s")
 
 def _entries(lines):
     """List entries that can be duplicates of each other: by their leading link anywhere in the page, or by their
-    leading label within one list (a paragraph or heading ends the list). key -> [(line index, line)]; a link's key
-    is its text, a label's key is (label, number of the list)."""
-    found, run = {}, 0
+    leading label within one list (a paragraph or heading ends the list). Returns (key -> [(line index, line)],
+    line index -> number of its list); a link's key is its text, a label's key is (label, number of the list)."""
+    found, lists, run = {}, {}, 0
     for n, line in enumerate(lines):
         if not re.match(r"\s*[-*+]\s", line):
             run += bool(line.strip()) and not line[0].isspace()
-        elif m := _ENTRY_LINK.match(line):
+            continue
+        lists[n] = run
+        if m := _ENTRY_LINK.match(line):
             found.setdefault(m[1], []).append((n, line))
         elif m := _ENTRY_LABEL.match(line + "\n"):
             found.setdefault((m[1].lower(), run), []).append((n, line))
-    return found
+    return found, lists
 
 
 def _cut(line):
@@ -1835,9 +1837,10 @@ def _proof_gap(document, candidate, issue, passes):
     old, start = _body(document)
     new = candidate.splitlines(True)
     if _REPEAT_ISSUE.search(issue):
-        # Where each original line went: a label's list is followed through the edit by its own lines, not by its
-        # number among the lists (fourth review: with a whole list deleted, the next list with that label passed for
-        # its survivor).
+        # Where each original line went. A label's list is followed through the edit by any of its lines, and every
+        # entry with that label in the list it became is one that stays: its number among the lists is no identity
+        # (fourth review: with a whole list deleted, the next list passed for its survivor), and neither is the diff's
+        # reading of single lines (fifth review: a survivor read as an added line was not tried, or not found).
         went = {}
         for op, i1, i2, j1, j2 in _opcodes(old, new):
             if op == "equal":
@@ -1845,15 +1848,17 @@ def _proof_gap(document, candidate, issue, passes):
             elif op == "replace":
                 for a1, a2, b1, b2 in _split(old, new, i1, i2, j1, j2):
                     went.update((i, list(range(b1, b2))) for i in range(a1, a2))
-        links = {key: rows for key, rows in _entries(new).items() if isinstance(key, str)}
-        for key, versions in _entries(old).items():
+        before, old_list = _entries(old)
+        after, new_list = _entries(new)
+        for key, versions in before.items():
             if len(versions) < 2:
                 continue
             if isinstance(key, str):
-                survivors = links.get(key, [])
+                survivors = after.get(key, [])
             else:
-                places = sorted({j for n, _ in versions for j in went.get(n, ())})
-                survivors = [(j, new[j]) for j in places if (m := _ENTRY_LABEL.match(new[j] + "\n")) and m[1].lower() == key[0]]
+                became = {new_list[j] for n, number in old_list.items() if number == key[1] for j in went.get(n, ()) if j in new_list}
+                survivors = [row for (name, number), rows in ((k, v) for k, v in after.items() if not isinstance(k, str))
+                             if name == key[0] and number in became for row in rows]
             if len(survivors) >= len(versions):
                 continue  # nothing removed here: an entry that was only edited is still an entry
             if not survivors:
@@ -1870,7 +1875,7 @@ def _proof_gap(document, candidate, issue, passes):
                 if any(removed == _cut(line)[0] for _, line in survivors):
                     continue  # an identical copy stays: nothing was lost
                 # every place a surviving entry holds (a check may care which comes first), as a line of its own
-                if any(passes("".join(new[:at] + [removed + _cut(line)[1]] + new[at + 1:])) for at, line in survivors):
+                if any(passes("".join(new[:at] + [removed + _cut(line)[1]] + new[at + 1:])) for at, line in sorted(survivors)):
                     return "the check accepts different descriptions for the same entry"
     formatting = _TICKS_ISSUE.search(issue) and not _correction(issue)
     if formatting and document.replace("`", "") != candidate.replace("`", ""):
@@ -2015,19 +2020,27 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         if not result or result.keys() != original.keys():
             return report("inconclusive", reason="the check failed or its tests changed on the proposal")
         if all(result.values()):
-            new = candidate.splitlines(True)
-            changes = _line_changes(lines, new)
-            if _size(changes) > MAX_CHANGES:
-                gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
-                tries[-1]["reason"] = gap
-                feedback = [Note(gap)]
-                continue
             trials.clear()  # the ceiling is per proposal
+            trimmed, gap = [], None
             try:
-                keep, trimmed = _trim(lines, new, changes, passes)
-                gap = _unshown(changes, keep)
-                if trimmed and not gap:
+                for _ in range(MAX_CHANGES + 1):
+                    new = candidate.splitlines(True)
+                    changes = _line_changes(lines, new)
+                    if _size(changes) > MAX_CHANGES:
+                        gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
+                        break
+                    keep, dropped = _trim(lines, new, changes, passes)
+                    if not dropped:
+                        gap = _unshown(changes, keep)
+                        break
+                    # The text changed, so its own difference from the original is trimmed again: undoing one change
+                    # can write a line ending the proposal did not have ("a" -> "a\rx" came back as "a\nx", whose
+                    # added line was never tried against that text; fifth review).
+                    trimmed = sorted(set(trimmed + dropped))
                     candidate = _assemble(lines, new, changes, keep)
+                else:
+                    raise _Unjudged("trimming the proposal did not settle")
+                if trimmed and not gap:
                     result = observe(candidate)
                     if not result or result.keys() != original.keys() or not all(result.values()):
                         return report("inconclusive", reason="the trimmed proposal did not pass again")

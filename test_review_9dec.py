@@ -467,7 +467,7 @@ class FourthReview(unittest.TestCase):
         self.assertEqual(sum(x != y for x, y in zip(lines, moved)), 61)
         self.assertLessEqual(len(debugger_fix._line_changes(lines, moved)), 2)
 
-    def test_a_block_too_large_to_match_says_so(self):
+    def test_a_block_too_large_to_match_is_not_called_nothing_alike(self):
         doc, proposal = "ab\n" * 20, "ac\n" * 21
         r = prove(doc, "x", lambda t: {"exact": t == proposal}, lambda *a: proposal, attempts=1)
         self.assertEqual(r["status"], "unproved")
@@ -487,6 +487,30 @@ class FourthReview(unittest.TestCase):
         never = lambda *a: self.fail("the writer must not run")  # noqa: E731
         r = prove("a", "x", lambda t: Items(id=False), never)
         self.assertEqual((r["status"], r["runs"]), ("inconclusive", [{"error": "RuntimeError"}]))
+
+
+class FifthReview(unittest.TestCase):
+    """Fifth pass by the same reviewer (9 Dec 2026): the three cases it asked to see as public assertions."""
+
+    A, B, Q = "- M: a\n", "- M: b\n", "- q\n"
+
+    def test_the_text_that_comes_back_is_trimmed_against_its_own_difference(self):
+        # undoing "a" -> "a\r" writes a "\n" where the proposal had "\r", so the text changed without the added line
+        # ever being tried against it; the returned text is diffed and trimmed again until nothing comes off
+        r = prove("a", "x", lambda t: {"ok": len(t) > 1}, lambda *a: "a\rx")
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "a\n"))
+
+    def test_an_entry_the_diff_reads_as_added_is_still_a_survivor_to_try(self):
+        doc, proposal = self.A + self.Q + self.A + self.B, self.A + self.A + self.Q
+        accepted = {proposal, self.B + self.A + self.Q}
+        r = prove(doc, "Remove duplicate entries", lambda t: {"ok": t in accepted}, lambda *a: proposal, attempts=1)
+        self.assertEqual(r["status"], "unproved")
+        self.assertEqual(r["attempts"][0]["reason"], "the check accepts different descriptions for the same entry")
+
+    def test_a_survivor_that_moved_within_its_list_is_found(self):
+        doc, proposal = self.Q + self.A + self.B, self.A + self.Q
+        r = prove(doc, "Remove duplicate entries", lambda t: {"exact": t == proposal}, lambda *a: proposal, attempts=1)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", proposal))
 
 
 if __name__ == "__main__":
