@@ -2117,7 +2117,7 @@ def _encodable(text):
     return True
 
 
-def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_trial=None):
+def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_trial=None, _function_spans=None):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
 
@@ -2248,6 +2248,11 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
                     subtrials = []
                     candidate_spans = _python_expressions(candidate, lines, changes, subtrials) if python_spans is not None else []
                     original_spans = (python_spans or []) + _deleted_branches(changes, original_branches)
+                    if _function_spans is not None:
+                        # If partial definitions are off limits, try undoing all
+                        # changes to each definition together, including decorators.
+                        original_spans += _function_spans(text)
+                        candidate_spans = (candidate_spans or []) + _function_spans(candidate)
                     keep, dropped = _trim(lines, new, changes, passes, original_spans, candidate_spans or [], subtrials)
                     if not dropped:
                         gap = _unshown(changes, keep)

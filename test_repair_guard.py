@@ -33,6 +33,21 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(result["status"], "proved")
         self.assertEqual(result["candidate"], proposal.replace("return 4","return 3"))
 
+    def test_try_reverting_an_entire_unrelated_function(self):
+        discount = "\ndef discount(n):\n    pct = 1\n    return n - pct\n"
+        proposal = FIX + discount.replace("pct = 1", "pct = 100").replace("n - pct", "n * pct")
+        r = guarded_repair(OLD + discount, "bug", check, lambda *_: proposal, suite)
+        self.assertEqual(r["candidate"], FIX + discount)
+
+    def test_retain_both_review_candidates_without_approving_either(self):
+        def write(d, issue, feedback):
+            return FIX if feedback is None else OTHER
+        r = guarded_repair(OLD, "bug", check, write, lambda d: {"legacy": d != OTHER},
+                           diagnose=lambda d: [{"missing":"mode"}] if d == FIX else [])
+        self.assertEqual(r["status"], "review")
+        self.assertEqual(r["review_candidates"], [FIX, OTHER])
+        self.assertNotIn("candidate", r)
+
     def test_no_edits_on_control(self):
         def forbidden(*args):
             raise AssertionError("unnecessary invocation")
@@ -66,6 +81,25 @@ class GuardTests(unittest.TestCase):
             raise TimeoutError()
         for func in (crash, lambda d: {"a":"skip"}, lambda d: {"a":"fail"}):
             self.assertEqual(guarded_repair(OLD,"bug",check,lambda *_: FIX,func)["status"], "inconclusive")
+
+    def test_unchanged_candidate_cannot_reverse_its_own_failure(self):
+        answers = iter([False, False, True, True])
+        r = guarded_repair(OLD, "bug", check, lambda *_: FIX,
+                           lambda d: {"prior": d == OLD or next(answers)})
+        self.assertEqual(r["status"], "inconclusive")
+        decisions = iter([[{"missing":1}], [{"missing":1}], [], []])
+        r = guarded_repair(OLD, "bug", check, lambda *_: FIX, suite,
+                           diagnose=lambda d: next(decisions))
+        self.assertEqual(r["status"], "inconclusive")
+        complaint = iter([False, True, True])
+        r = guarded_repair(OLD, "bug", lambda d: {"reported": d != OLD and next(complaint)},
+                           lambda *_: FIX, suite)
+        self.assertEqual(r["status"], "inconclusive")
+
+    def test_duplicate_parameters_are_not_valid_python(self):
+        proposal = FIX.replace("price(x)", "price(x, x)")
+        r = guarded_repair(OLD, "bug", check, lambda *_: proposal, suite)
+        self.assertNotIn("candidate", r)
 
     def test_unstable_candidate(self):
         answers = iter([True,False])

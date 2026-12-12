@@ -9,6 +9,15 @@ import copy
 from debugger_fix import prove
 
 
+def _function_spans(source):
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    return [(min([n.lineno] + [d.lineno for d in n.decorator_list]) - 1, n.end_lineno)
+            for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
 def _definitions(source):
     definitions = {}
 
@@ -87,19 +96,31 @@ def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attem
     Start with a green original checkout. diagnose(text) optionally returns
     a list of additional contract conflicts. A writer gets None first and a
     feedback dict once on retry. Only 'proved' returns a candidate. A held
-    review_candidate is evidence for manual inspection, never an approved edit.
+    review_candidate is the first held edit. review_candidates lists every
+    distinct held edit in attempt order. Neither field grants approval.
     """
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError("one proposal and at most one retry")
     history = []
-    baseline = original = feedback = held = None
+    baseline = original = feedback = None
+    held = []
+    observations = {}
+
+    def consistent(kind, digest, value):
+        key = (kind, digest)
+        return observations.setdefault(key, copy.deepcopy(value)) == value
 
     def result(status, **details):
         return dict(status=status, attempts=history, **details)
 
     for _ in range(attempts):
         proof = prove(document, issue, check, lambda d, i, _: write(d, i, copy.deepcopy(feedback)),
-                      attempts=1, _baseline=baseline, _allow_trial=whole_functions)
+                      attempts=1, _baseline=baseline, _allow_trial=whole_functions,
+                      _function_spans=_function_spans)
+        for run in proof["runs"]:
+            for kind in ("tests", "preserved"):
+                if kind in run and not consistent(kind, run["sha256"], run[kind]):
+                    return result("inconclusive", reason="contradictory checks for the same code")
         status = proof["status"]
         if status in ("inconclusive", "already passing"):
             return result(status, reason=proof.get("reason"))
@@ -117,7 +138,7 @@ def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attem
             continue
         text = proof["candidate"]
         try:
-            ast.parse(text)
+            compile(text, "<candidate>", "exec", dont_inherit=True)
             if original is None:
                 original = _suite(suite, document)
                 if "pass" not in original.values() or set(original.values()) - {"skip", "pass"}:
@@ -128,7 +149,10 @@ def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attem
             conflicts = [] if diagnose is None else copy.deepcopy(diagnose(text))
             if type(conflicts) is not list or not all(type(x) is dict for x in conflicts):
                 raise ValueError("invalid diagnostics")
+            digest = proof["runs"][-1]["sha256"]
             if (_suite(suite, document) != original or _suite(suite, text) != updated
+                    or not consistent("suite", digest, updated)
+                    or not consistent("diagnostics", digest, conflicts)
                     or (diagnose is not None and diagnose(text) != conflicts)):
                 raise ValueError("unstable suite or diagnostics")
         except Exception as exc:
@@ -141,8 +165,8 @@ def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attem
         if not (lost or failed or conflicts):
             return result("proved", candidate=text, lines=proof["lines"], fixed=proof["fixed"])
         record["status"] = "review"
-        if held is None:
-            held = text
-    if held is not None:
-        return result("review", review_candidate=held)
+        if text not in held:
+            held.append(text)
+    if held:
+        return result("review", review_candidate=held[0], review_candidates=held)
     return result("unproved")
