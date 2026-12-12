@@ -359,6 +359,29 @@ def _expression_layout(source, expected, observed, run):
     yield from _compound_comparison(source, expected, observed, run)
 
 
+# Some renderers emit one quoted value and a dotted token type per line.
+# The broken lexer can misclassify a keyword as a name, so consult both
+# streams. Never substitute in a type label or assume an unknown type is data.
+_TOKEN_ROW = re.compile(
+    r"""^[ \t]*(['"].*['"])[ \t]+(?:Token\.)?([A-Za-z]\w*(?:\.\w+)*)[ \t]*\r?$""", re.MULTILINE
+)
+_DATA_ROLES = frozenset({
+    "Text", "Name", "Name.Attribute", "Name.Class", "Name.Function", "Name.Namespace",
+    "Name.Other", "Name.Tag", "Name.Variable", "Literal.Scalar.Plain", "Literal.String",
+    "Literal.String.Double", "Literal.String.Single", "Literal.String.Regex",
+})
+
+
+def _data_values(output):
+    rows = _TOKEN_ROW.findall(output)
+    if not rows:
+        return None  # Ordinary text has no token annotations.
+    return "\n".join(
+        value for value, role in rows
+        if role in _DATA_ROLES or role == "Literal.Number" or role.startswith("Literal.Number.")
+    )
+
+
 def _text_variants(source, expected, observed, run):
     """Keep a substitution only if the original program transports it exactly.
 
@@ -371,9 +394,13 @@ def _text_variants(source, expected, observed, run):
     # A comment may be executable formatter configuration. Changing a command
     # that the broken formatter ignores can make the right edit look wrong.
     directives = re.findall(r"(?:#|//|--)[^\r\n]*:[^\r\n]*", source)
+    data = [v for v in map(_data_values, (observed, expected)) if v is not None]
     eligible = [
         w for w in words
         if not _reserved(w) and source.count(w) == expected.count(w) == observed.count(w) == 1
+        # A backslash can change the meaning of even one letter.
+        and "\\" + w not in source
+        and all(w in values for values in data)
         and not any(w in directive for directive in directives)
     ]
     # Test different positions even if the first token is syntax.

@@ -55,6 +55,58 @@ class GeneratedChecks(unittest.TestCase):
         checks = generate("bad", "open", "<open>", render)
         self.assertFalse(any(v.expected.startswith("<") for v in checks.probes))
 
+    def test_requested_token_role_protects_a_keyword_the_broken_lexer_misreads(self):
+        # Even when "emit" and its misspelling are transported identically,
+        # the expected keyword token is evidence the spelling matters.
+        def render(doc, source, options):
+            if len(source.split()) != 2:
+                return None
+            first, name = source.split()
+            role = "Keyword.Declaration" if doc == "fixed" and first == "emit" else "Name"
+            return f"{first!r} {role}\n{name!r} Name.Variable\n"
+
+        src = "emit total"
+        expected = render("fixed", src, {})
+        check = generate("broken", src, expected, render)
+        attempts = []
+
+        def writer(doc, issue, feedback):
+            attempts.append(feedback)
+            return "fixed"
+
+        result = repair("broken", "Mark declarations", check, check.with_examples(writer))
+        self.assertEqual(attempts, [None])
+        self.assertEqual(result["candidate"], "fixed")
+        variants = [p.source for p in check.probes if p.family == "literal substitution"]
+        self.assertTrue(variants)
+        self.assertTrue(all(s.startswith("emit ") for s in variants))
+
+    def test_escapes_are_syntax_even_when_the_emitted_role_is_string(self):
+        def render(doc, source, options):
+            return f"{source!r} Literal.String.Regex\n" + ("extra\n" if doc == "old" else "")
+
+        src = r"prefix\d+"
+        check = generate("old", src, render("fixed", src, {}), render)
+        variants = [p.source for p in check.probes if p.family == "literal substitution"]
+        self.assertTrue(variants)
+        self.assertTrue(all(s.endswith(r"\d+") for s in variants))
+
+    def test_literal_changes_need_data_roles_in_both_token_streams(self):
+        for left, right in [("Token.Keyword", "Token.Name"), ("Name", "Operator.Word"),
+                            ("Name.Builtin", "Name"), ("Name", "Literal.String.Affix"),
+                            ("Name", "Literal.String.Escape"), ("Name", "Unrecognized.Syntax"),
+                            ("Name.Unknown", "Name")]:
+            with self.subTest(left=left, right=right):
+                def render(doc, source, options, role=left):
+                    return f"{source!r} {role}\n"
+
+                check = generate("old", "emit", f"'emit' {right}\n", render)
+                self.assertFalse(any(p.family == "literal substitution" for p in check.probes))
+
+    def test_syntax_protection_does_not_blacklist_the_spelling_in_plain_text(self):
+        check = generate("old", "## emit", "emit", lambda d, src, o: src)
+        self.assertTrue(any(p.family == "literal substitution" for p in check.probes))
+
     def test_profile_follows_input_instead_of_a_fixed_fixture(self):
         self.assertTrue(
             any(
