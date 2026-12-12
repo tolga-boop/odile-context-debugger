@@ -72,20 +72,24 @@ Use a trusted local harness that can run a public example on a disposable copy o
 from debugger_fix import repair
 from generated_checks import generate
 
-def check_repair(document, issue, source, expected, render, writer, passing_inputs=()):
-    check = generate(document, source, expected, render, preserve=passing_inputs)
+def check_repair(document, issue, source, expected, render, writer, run_tests):
+    check = generate(document, source, expected, render, regressions=run_tests)
     return check.probes, repair(document, issue, check, check.with_examples(writer))
 ```
 
 `render(document, source, options)` returns a string for a deterministic result or `None` for an application exception. Raise on infrastructure errors. Keep untrusted candidate code in an isolated runner. The generator itself does no code execution or network access. The check labels include generated inputs and expectations, so use public examples when a remote writer receives retries.
 
-If the reported example already passes, the debugger leaves the file alone. Otherwise, supply `preserve` with a list of public input strings from existing passing tests. For example, when fixing a parser that mistakes ordinary text for a table, include inputs that should still produce tables. Use the same options as the reported example. Choose cases where the current output is correct. This list is supplied by the caller. The generator cannot discover a project's tests on its own.
+If the reported example already passes, the debugger leaves the file alone. For a failing example, prefer `regressions=run_tests`. This callback takes the whole proposed file and returns a nonempty dictionary of test names to booleans. Run the existing project tests in their original configuration, including their assertions. Run them in isolation. Raise on infrastructure errors. The generator takes two readings of the original suite and requires consistent results with at least one passing test. A failure that predates the patch does not need to turn green. Missing or added tests invalidate a trial. The writer can see failing test names during a retry.
+
+For paired formatter commands such as `# fmt: off` and `# fmt: on`, the generator can test an opening explanation on the closing command too. This checks that formatting resumes. It skips literal substitutions inside colon-delimited comment commands.
+
+When an exact output is known to be correct, you can also supply `preserve` with a list of public input strings. For example, when fixing a parser that mistakes ordinary text for a table, include inputs that should still produce tables. Use the same options as the reported example. Choose cases where the current output is correct. This list is supplied by the caller. The generator cannot discover a project's tests on its own. Copying arbitrary old outputs can preserve the defect being fixed, especially when a test used different options.
 
 For each distinct preservation input, the original must return the same string twice. An exception, unstable result or conflict with the reported input stops setup. The original outputs become required checks on the complete patch, every trial during trimming and the final replay. A failed check can inform the single retry. Include only examples and outputs that the writer is allowed to see.
 
 For a pipe-separated paragraph misread as an HTML table, the generator also tries two positive cases with explicit separators. One has a blank separator cell. It keeps each case only if the original recognizes the table consistently. During Python trimming, a newly inserted `elif` that carries the old `else` body stays with the replacement fallback.
 
-Boundary checks move discarded text to the beginning and end, remove a shared edge character or wrap a list across lines. They are included only if the original produces the intended result twice. The generator also checks repeated line breaks after an inline removal when the original preserves the extra break on clean text. For a spacing problem around inline markup it tries other punctuation pairs and requires the original to carry those marks through in the same way. It screens generated HTML examples for changes to the sequence of recognizable tags. For a retry after a generated test fails, `with_examples` also supplies up to three other generated examples to preserve. It leaves the first prompt and the actual list of failing tests unchanged.
+Boundary checks move discarded text to the beginning and end, remove a shared edge character or wrap a list across lines. They are included only if the original produces the intended result twice. The generator also checks repeated line breaks after an inline removal when the original preserves the extra break on clean text. For a spacing problem around inline markup it tries other punctuation pairs and requires the original to carry those marks through in the same way. It skips word substitutions inside colon-delimited comment directives. It screens generated HTML examples for changes to the sequence of recognizable tags. For a retry after a generated test fails, `with_examples` also supplies up to three other generated examples to preserve. It leaves the first prompt and the actual list of failing tests unchanged.
 
 On a failing example the generator searches for nearby inputs that already produce the desired result. It also tries substitutions that pass through the original transform unchanged. These are inferred expectations. Review `check.probes`, especially when a changed word can also be syntax. Some inputs yield no extra checks. Independent tests remain necessary.
 

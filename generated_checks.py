@@ -31,12 +31,16 @@ class GeneratedCheck:
     render: object
     example: Probe
     probes: tuple
+    regressions: object = None
 
     def __call__(self, document):
-        return {
+        results = {
             case.label(i): self.render(document, case.source, dict(case.options)) == case.expected
             for i, case in enumerate((self.example, *self.probes))
         }
+        if self.regressions is not None:
+            results.update(self.regressions(document))
+        return results
 
     def with_examples(self, writer):
         """Also show up to three different neighboring examples on a test-driven retry.
@@ -248,6 +252,36 @@ def _preserved_boundaries(source, expected, run):
             yield Probe(family, variant, wanted)
 
 
+_DIRECTIVE = re.compile(
+    r"(?m)^(?P<lead>[ \t]*(?:#|//|--)[ \t]+)(?P<prefix>[^\r\n]*?)"
+    r"(?P<name>[\w.-]+:[ \t]*)(?P<action>disable|enable|on|off|start|stop|begin|end)[ \t]*(?=\r?$)"
+)
+
+
+def _paired_directives(source, expected, observed, run):
+    """Try the opening comment's explanation on its matching closing command."""
+    if observed is None:
+        return
+    matches = list(_DIRECTIVE.finditer(source))
+    if len(matches) != 2:
+        return
+    opening, closing = matches
+    pairs = {"disable": "enable", "off": "on", "start": "stop", "begin": "end"}
+    if (opening["lead"] != closing["lead"] or opening["name"] != closing["name"]
+            or pairs.get(opening["action"]) != closing["action"]
+            or not opening["prefix"].strip() or not opening["prefix"].endswith((" ", "\t"))
+            or closing["prefix"]):
+        return
+    old = closing.group()
+    new = closing["lead"] + opening["prefix"] + old[len(closing["lead"]):]
+    for text in (source, observed, expected):
+        if text.count(old) != 1 or old not in text.splitlines() or opening.group() not in text.splitlines():
+            return
+    variant = source.replace(old, new)
+    if run(variant) == observed.replace(old, new):
+        yield Probe("paired directives", variant, expected.replace(old, new))
+
+
 def _text_variants(source, expected, observed, run):
     """Keep a substitution only if the original program transports it exactly.
 
@@ -257,8 +291,13 @@ def _text_variants(source, expected, observed, run):
     if observed is None:
         return
     words = dict.fromkeys(re.findall(r"\b[A-Za-z]+\b|\b[0-9]+\b", source))
+    # A comment may be executable formatter configuration. Changing a command
+    # that the broken formatter ignores can make the right edit look wrong.
+    directives = re.findall(r"(?:#|//|--)[^\r\n]*:[^\r\n]*", source)
     eligible = [
-        w for w in words if not _reserved(w) and source.count(w) == expected.count(w) == observed.count(w) == 1
+        w for w in words
+        if not _reserved(w) and source.count(w) == expected.count(w) == observed.count(w) == 1
+        and not any(w in directive for directive in directives)
     ]
     # Test different positions even if the first token is syntax.
     for w in sorted(eligible, key=len, reverse=True)[:5]:
@@ -348,6 +387,29 @@ def isort_variants(source, expected):
                 yield Probe("alias pair", pair, clean, override)
 
 
+def _passing_assertions(document, run):
+    """Keep only original passes, but require the suite to keep reporting every name."""
+    def suite(text):
+        results = run(text)
+        if not isinstance(results, dict) or not results or not all(
+            type(k) is str and k.strip() and type(v) is bool for k, v in results.items()
+        ):
+            raise ValueError("expected a nonempty mapping of test names to booleans")
+        return dict(results)
+
+    baseline = suite(document)
+    if suite(document) != baseline or not any(baseline.values()):
+        raise ValueError("regression suite needs a stable baseline and a passing assertion")
+
+    def test(text):
+        results = suite(text)
+        if results.keys() != baseline.keys() or (text == document and results != baseline):
+            raise ValueError("regression test list or original results changed")
+        return {f"regression: {k}": results[k] for k, passed in baseline.items() if passed}
+
+    return test
+
+
 def _preserve_examples(sources, reported, run):
     """Record original outputs only for inputs the caller identifies as known-good."""
     if isinstance(sources, (str, bytes)):
@@ -394,12 +456,13 @@ def _table_examples(source, expected, observed, run):
             yield Probe("existing table", variant, value)
 
 
-def generate(document, source, expected, render, *, variants=None, preserve=()):
+def generate(document, source, expected, render, *, variants=None, preserve=(), regressions=None):
     """Build a check for debugger_fix.repair. Inspect check.probes for exact test data.
 
     Only use with deterministic transforms. Treat inferred examples as additional
     evidence, never a proof of correctness beyond those examples. A passing source
     file does not become a repair target through a generated expectation.
+    Prefer regressions(text) returning the project's named Boolean assertions.
     Pass public inputs from passing tests as preserve. Their stable original
     output is required for every edit, including intermediate trim trials.
     """
@@ -449,5 +512,7 @@ def generate(document, source, expected, render, *, variants=None, preserve=()):
         add(_break_count(source, expected, run), 1)
         add(_preserved_boundaries(source, expected, run), 3)
         add(_passing_neighbors(source, expected, run), 2)
+        add(_paired_directives(source, expected, observed, run), 1)
         add(_text_variants(source, expected, observed, run), 4)
-    return GeneratedCheck(render, example, tuple(probes))
+    tests = _passing_assertions(document, regressions) if regressions is not None else None
+    return GeneratedCheck(render, example, tuple(probes), tests)

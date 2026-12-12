@@ -128,3 +128,81 @@ class BranchReduction(unittest.TestCase):
             return {"bug": "return None" in text, "syntax": ("elif" in text) == ("return 7" in text)}
         result = repair(old, "fix", check, lambda *_: proposal)
         self.assertEqual(result.get("candidate"), fixed)
+
+
+class NativeRegressionChecks(unittest.TestCase):
+    def test_use_passing_assertions_instead_of_copying_old_mistakes(self):
+        def render(text, source, _options):
+            return "old" if text == "old" else "desired"
+
+        def tests(text):
+            return {"broken before": text == "fix", "works": text != "unsafe", "unrelated": False}
+
+        check = generate("old", "example", "desired", render, regressions=tests)
+        retry = []
+
+        def writer(_doc, _issue, feedback):
+            retry.append(feedback)
+            return "unsafe" if feedback is None else "fix"
+
+        result = repair("old", "fix", check, check.with_examples(writer))
+        self.assertEqual(result.get("candidate"), "fix")
+        self.assertEqual(retry, [None, ["regression: works"]])
+        self.assertTrue(all("regression: works" in r["tests"] for r in result["runs"]))
+
+    def test_assertions_are_checked_while_trimming(self):
+        original = "strict = False\ncompat = False\nrate = 10\n"
+        wanted = "strict = True\ncompat = True\nrate = 10\n"
+        check = generate(
+            original, "x", "valid",
+            lambda text, *_: "valid" if "strict = True" in text else "invalid",
+            regressions=lambda text: {"valid inputs": "strict = False" in text or "compat = True" in text},
+        )
+        result = repair(original, "fix", check, lambda *_: wanted.replace("10", "20"))
+        self.assertEqual(result.get("candidate"), wanted)
+
+    def test_missing_assertion_is_inconclusive_even_when_another_passes(self):
+        check = generate(
+            "before", "x", "ok", lambda text, *_: "bad" if text == "before" else "ok",
+            regressions=lambda text: {"a": True, "b": True} if text == "before" else {"a": True},
+        )
+        result = repair("before", "fix", check, lambda *_: "after")
+        self.assertEqual(result["status"], "inconclusive")
+
+    def test_unstable_empty_and_invalid_baselines_are_refused(self):
+        for value in ({"unstable": 1}, {}, {"": True}, {"all fail": False}, None):
+            with self.assertRaises(ValueError):
+                generate("old", "x", "ok", lambda *_: "bad", regressions=lambda _, v=value: v)
+        sequence = iter([{"a": True, "b": False}, {"a": True, "b": True}])
+        with self.assertRaises(ValueError):
+            generate("old", "x", "ok", lambda *_: "bad", regressions=lambda _: next(sequence))
+
+    def test_no_literal_substitutions_inside_comment_commands(self):
+        source = "# custom: fmt: disable\namount=   12\n# fmt: enable\n"
+        expected = source.replace("   12", " 12")
+        check = generate("old", source, expected, lambda _, s, __: s)
+        substitutions = [p.source for p in check.probes if p.family == "literal substitution"]
+        self.assertTrue(substitutions)
+        for changed in substitutions:
+            self.assertEqual(changed.splitlines()[::2], source.splitlines()[::2])
+
+    def test_preserve_both_ends_of_a_command_pair(self):
+        source = "# note: fmt: off\na =  3\n# fmt: on\nb=3\n"
+        expected = source.replace("b=3", "b = 3")
+
+        def render(text, s, _opts):
+            if text == "old" or (text == "partial" and "# note: fmt: on" in s):
+                return s
+            return s.replace("=3", " = 3").replace("=5", " = 5")
+
+        check = generate("old", source, expected, render)
+        self.assertFalse(all(check("partial").values()))
+        self.assertTrue(all(check("complete").values()))
+        paired = [p.source for p in check.probes if p.family == "paired directives"]
+        self.assertEqual(paired, [source.replace("# fmt: on", "# note: fmt: on")])
+
+    def test_only_infer_a_directive_pair_with_an_unambiguous_literal_prefix(self):
+        for alt in ("# other: on", "# fmt: start", "# fmt: on\n# fmt: on", "# fmt: off", "# xyz: fmt: on"):
+            source = f"# note: fmt: off\na =  3\n{alt}\nb=3\n"
+            check = generate("old", source, source.replace("b=3", "b = 3"), lambda _, s, __: s)
+            self.assertNotIn("paired directives", {p.family for p in check.probes})
