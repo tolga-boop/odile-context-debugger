@@ -2117,7 +2117,7 @@ def _encodable(text):
     return True
 
 
-def prove(document, issue, check, write, *, attempts=2, _baseline=None):
+def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_trial=None):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
 
@@ -2197,6 +2197,10 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         return all(current[k] == value for k, value in baseline.items() if value)
 
     def passes(text):
+        # A caller can restrict which reductions count as independent edits.
+        # Keep the original, untrimmed proposal fixed across every trim round.
+        if _allow_trial is not None and not _allow_trial(document, complete, text):
+            return False
         if len(trials) >= MAX_TRIAL_RUNS:
             raise _Unjudged(f"checking this proposal change by change takes more than {MAX_TRIAL_RUNS} trial runs of the check")
         trials.append(1)
@@ -2228,6 +2232,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
         if not result or result.keys() != original.keys():
             return report("inconclusive", reason="the check failed or its tests changed on the proposal")
         if all(result.values()):
+            complete = candidate
             trials.clear()  # the ceiling is per proposal
             trimmed, gap = [], None
             try:
