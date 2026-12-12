@@ -4,6 +4,7 @@ The core needs no model, test source or repository commands. Checks must run on 
 copies and return {stable_test_id: passed_bool}. An isolation is not a replacement.
 """
 
+import ast
 import json
 import math
 import re
@@ -1768,26 +1769,61 @@ def _assemble(lines, new, changes, keep):
     return text
 
 
-def _trim(lines, new, changes, passes):
+def _python_expressions(text):
+    """Keep dependent parts of a Python comprehension or condition together. Other text uses document checks."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    markers = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom, ast.Assign)
+    if not any(isinstance(node, markers) for node in tree.body):
+        return None
+    linked = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.IfExp, ast.BoolOp)
+    return [(node.lineno - 1, node.end_lineno) for node in ast.walk(tree)
+            if isinstance(node, linked) and node.end_lineno > node.lineno]
+
+
+def _change_groups(changes, original_spans, proposed_spans):
+    """A generator's value and filter can depend on one another even if the test exercises only one."""
+    joined = set()
+    for offset, spans in ((0, original_spans), (2, proposed_spans)):
+        for start, end in spans:
+            hits = [k for k, change in enumerate(changes)
+                    if change[offset] < end and change[offset + 1] > start]
+            if hits:
+                joined.update(range(hits[0] + 1, hits[-1] + 1))
+    groups = []
+    for k in range(len(changes)):
+        if k not in joined:
+            groups.append(set())
+        groups[-1].add(k)
+    return groups
+
+
+def _trim(lines, new, changes, passes, original_spans, proposed_spans):
     """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
     and again until undoing any one kept change either makes a test fail or alters no byte of the text: dropping one
     change can make an earlier one needless. Returns the changes still kept and the original line numbers of the
     dropped ones."""
+    groups = _change_groups(changes, original_spans, proposed_spans)
     keep, trimmed, original = set(range(len(changes))), [], "".join(lines)
     current, again = _assemble(lines, new, changes, keep), True
     while again:
         again = False
-        for k in sorted(keep):
-            trial = _assemble(lines, new, changes, keep - {k})
+        for group in groups:
+            if group.isdisjoint(keep):
+                continue
+            trial = _assemble(lines, new, changes, keep - group)
             if trial == current:
                 # Undoing it alters no byte (a line ending that any following line brings back). Not a trial, and not
                 # thrown out either: "a" -> "a\n\n" kept its needless blank line once that line ending had been
                 # written off first (fourth review); with it in place, undoing the blank line is tried and passes.
                 continue
             if trial != original and passes(trial):
-                keep.discard(k)
-                i1, i2 = changes[k][:2]
-                trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
+                keep.difference_update(group)
+                for k in group:
+                    i1, i2 = changes[k][:2]
+                    trimmed += list(range(i1 + 1, i2 + 1)) or [i1 + 1]
                 current, again = trial, True
     return keep, trimmed
 
@@ -1979,7 +2015,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     names of the tests that still fail, or one Note: the debugger's own reason for refusing an edit that passed. The
     writer may be a model, a person or propose(). check(text) runs the team's tests on a disposable copy and returns
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
-    test, undoing any one of its line changes makes a test fail or alters no byte (a rewrite that changes its number
+    test, undoing any one independent change makes a test fail or alters no byte (a rewrite that changes its number
     of lines and cannot be matched line to line is refused instead), the original fails again and the proposal passes
     again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
@@ -2020,6 +2056,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     if all(original.values()):
         return report("already passing")
     lines = text.splitlines(True)
+    python_spans = _python_expressions(text)
     failing = sorted(k for k, v in original.items() if not v)
 
     def passes(text):
@@ -2063,7 +2100,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                     if _size(changes) > MAX_CHANGES:
                         gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
                         break
-                    keep, dropped = _trim(lines, new, changes, passes)
+                    candidate_spans = _python_expressions(candidate) if python_spans is not None else []
+                    keep, dropped = _trim(lines, new, changes, passes, python_spans or [], candidate_spans or [])
                     if not dropped:
                         gap = _unshown(changes, keep)
                         break
@@ -2078,7 +2116,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                     result = observe(candidate)
                     if not result or result.keys() != original.keys() or not all(result.values()):
                         return report("inconclusive", reason="the trimmed proposal did not pass again")
-                gap = gap or _proof_gap(text, candidate, issue, passes)
+                if python_spans is None:
+                    gap = gap or _proof_gap(text, candidate, issue, passes)
             except _Unjudged as stop:
                 return report("inconclusive", reason=str(stop))
             if gap:
