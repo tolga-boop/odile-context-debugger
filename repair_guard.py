@@ -5,6 +5,7 @@ loads the target module, writes a patch or calls a model on its own.
 """
 import ast
 import copy
+from hashlib import sha256
 
 from debugger_fix import prove
 
@@ -88,7 +89,54 @@ def _suite(run, text):
     return tests
 
 
-def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attempts=2):
+class _Recoveries:
+    """Constrain reductions only. An author-suggested output is never an oracle."""
+
+    def __init__(self, document, check, observe):
+        self.document = document
+        self.check = check
+        self.observe = observe
+        self.original = None
+
+    def __call__(self, text):
+        return self.check(text)
+
+    def _results(self, text):
+        outputs = self.observe(text)
+        if type(outputs) is not dict or not outputs or any(
+            type(k) is not str or not k.strip() or (v is not None and type(v) is not str)
+            for k, v in outputs.items()
+        ):
+            raise ValueError("invalid neighboring outputs")
+        return dict(outputs)
+
+    def trim_checks(self, text):
+        if self.original is None:
+            self.original = self._results(self.document)
+            if self.original != self._results(self.document):
+                raise ValueError("unstable neighboring outputs")
+        values = self._results(text)
+        if self.original.keys() != values.keys():
+            raise ValueError("neighboring examples changed")
+        results = {}
+        if hasattr(type(self.check), "trim_checks"):
+            prior = self.check.trim_checks(text)
+            if not isinstance(prior, dict):
+                raise ValueError("invalid preservation checks")
+            results.update(prior)
+        for name, original in self.original.items():
+            if original is not None:
+                continue
+            key = "recovered input: " + name
+            if key in results:
+                raise ValueError("duplicate preservation check")
+            value = values[name]
+            results[key] = (False if value is None else
+                            "sha256:" + sha256(value.encode("utf-8", "surrogatepass")).hexdigest())
+        return results
+
+
+def guarded_repair(document, issue, check, write, suite, *, diagnose=None, observe=None, attempts=2):
     """Prove the complaint, then check the original project's full suite.
 
     check has prove's contract. suite(text) returns stable test IDs mapped
@@ -98,9 +146,16 @@ def guarded_repair(document, issue, check, write, suite, *, diagnose=None, attem
     feedback dict once on retry. Only 'proved' returns a candidate. A held
     review_candidate is the first held edit. review_candidates lists every
     distinct held edit in attempt order. Neither field grants approval.
+
+    Optional observe(text) returns {example_id: output_string_or_None}. Use
+    None only for application errors. Raise for infrastructure failures. If a
+    full proposal recovers an error, trimming must keep its observed output.
+    No predicted expected output is required or used.
     """
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError("one proposal and at most one retry")
+    if observe is not None:
+        check = _Recoveries(document, check, observe)
     history = []
     baseline = original = feedback = None
     held = []

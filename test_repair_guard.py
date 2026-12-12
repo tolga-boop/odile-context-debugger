@@ -101,6 +101,28 @@ class GuardTests(unittest.TestCase):
         r = guarded_repair(OLD, "bug", check, lambda *_: proposal, suite)
         self.assertNotIn("candidate", r)
 
+    def test_reduction_cannot_reintroduce_a_sibling_crash(self):
+        before = OLD + "\ndef sibling():\n    return 0\n"
+        proposal = FIX + "\ndef sibling():\n    return 1\n"
+        def observe(text):
+            # Only observe whether a real output was produced. No expected value supplied.
+            return {"sibling": "" if "return 1" in text else None}
+        result = guarded_repair(before, "bug", check, lambda *_: proposal, suite, observe=observe)
+        self.assertEqual(result["candidate"], proposal)
+
+    def test_unrelated_output_changes_do_not_block_reduction(self):
+        before = OLD + "\ndef sibling():\n    return 0\n"
+        proposal = FIX + "\ndef sibling():\n    return 1\n"
+        result = guarded_repair(before, "bug", check, lambda *_: proposal, suite,
+                                observe=lambda text: {"sibling": text[-2]})
+        self.assertEqual(result["candidate"], before.replace("return x", "return x + 1"))
+
+    def test_observation_failure_cannot_grant_approval(self):
+        for invalid in ({}, {"neighbor":0}, {"other":"output"}):
+            result = guarded_repair(OLD, "bug", check, lambda *_: FIX, suite,
+                                    observe=lambda text: {"neighbor": None} if text == OLD else invalid)
+            self.assertEqual(result["status"], "inconclusive")
+
     def test_unstable_candidate(self):
         answers = iter([True,False])
         r = guarded_repair(OLD,"bug",check,lambda *_:FIX,lambda d: {"a":d==OLD or next(answers)})
