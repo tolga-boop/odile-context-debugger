@@ -7,12 +7,14 @@ Options are overrides to the example's own settings. Never execute text here.
 
 import ast
 import io
+import json
 import keyword
 import re
 import tokenize
 from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from hashlib import sha256
 
 
 @dataclass(frozen=True)
@@ -36,11 +38,18 @@ class GeneratedCheck:
     trim_probes: tuple = ()
 
     def trim_checks(self, document):
-        """Matches to the original on other inputs. Never use these to grade a writer."""
-        return {
-            probe.label(i): _observed(self.render, document, probe.source) == probe.expected
-            for i, probe in enumerate(self.trim_probes)
-        }
+        """Protect stable observations during reduction, never grade the initial proposal."""
+        results = {}
+        for i, probe in enumerate(self.trim_probes):
+            actual = _observed(self.render, document, probe.source)
+            if probe.family == "structured input":
+                # Exact equivalence to the complete edit, even when the complete
+                # edit repairs another branch that was broken in the original.
+                value = False if actual is None else "sha256:" + sha256(actual.encode("utf-8", "surrogatepass")).hexdigest()
+            else:
+                value = actual == probe.expected
+            results[probe.label(i)] = value
+        return results
 
     def __call__(self, document):
         results = {
@@ -393,6 +402,91 @@ def _data_values(output):
 _INTEGER = re.compile(r"0|-?[1-9][0-9]{0,17}")
 
 
+# A mode can select a different branch without changing any of the data.
+_OPPOSITES = {
+    key: other for a, b in (("min", "max"), ("first", "last"), ("asc", "desc"),
+                            ("left", "right"), ("start", "end"), ("lower", "upper"))
+    for key, other in ((a, b), (b, a))
+}
+
+
+def _structured_input(source):
+    """Only infer a structured call for bounded, unambiguous JSON containers."""
+    if not source.lstrip().startswith(("[", "{")):
+        return None
+
+    def distinct(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return dict(pairs)
+
+    try:
+        value = json.loads(source, object_pairs_hook=distinct)
+        json.dumps(value, allow_nan=False)
+        return value
+    except (ValueError, RecursionError):
+        return None
+
+
+def _json_edits(value, depth=0):
+    """Vary one field at a time. Keep top-level call arity and field names."""
+    if isinstance(value, (list, dict)):
+        if depth and isinstance(value, list) and value:
+            yield value[:-1]
+            yield value + value[:1]
+        if depth >= 4:
+            return
+        edits = []
+        for key in (range(min(12, len(value))) if isinstance(value, list) else list(value)[:12]):
+            edits.append((key, _json_edits(value[key], depth + 1)))
+        # Round robin avoids using the entire budget on the first argument.
+        for _ in range(4):
+            for key, alternatives in edits:
+                for alternative in alternatives:
+                    changed = value.copy()
+                    changed[key] = alternative
+                    yield changed
+                    break
+    elif isinstance(value, bool):
+        yield not value
+    elif isinstance(value, str):
+        if value in _OPPOSITES:
+            yield _OPPOSITES[value]
+        yield value + (value[:1] or "a")
+        yield value[:-1]
+        yield value[::-1]
+    elif type(value) is int and abs(value) < 10**18:
+        yield value - 1
+        yield value + 1
+        yield 0
+
+
+def _structured_neighbors(value, run, explicit):
+    """Observe stable neighbors without treating the old output as a correct answer."""
+    def canonical(v):
+        return json.dumps(v, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    seen = {canonical(value)}
+    for probe in explicit:
+        other = _structured_input(probe.source)
+        if other is not None:
+            seen.add(canonical(other))
+    attempts = kept = 0
+    for edited in _json_edits(value):
+        key = canonical(edited)
+        if key in seen or len(key) > 4096:
+            continue
+        seen.add(key)
+        candidate = json.dumps(edited, separators=(",", ":"), allow_nan=False)
+        attempts += 1
+        output = run(candidate)
+        if output is not None and run(candidate) == output:
+            yield Probe("structured input", candidate, output)
+            kept += 1
+        if kept >= 8 or attempts >= 12:
+            break
+
+
 def _numeric_neighbors(source, run):
     """Sample adjacent integers and the enclosing tens and hundreds.
 
@@ -618,6 +712,11 @@ def generate(document, source, expected, render, *, variants=None, preserve=(), 
     probes = list(_preserve_examples(preserve, source, run))
     python_mode = variants is python_variants or variants is isort_variants
     if max(len(source), len(expected)) <= 4096:
+        structured = _structured_input(source) if variants is None else None
+        if structured is not None:
+            tests = _passing_assertions(document, regressions) if regressions is not None else None
+            neighbors = tuple(_structured_neighbors(structured, run, probes))
+            return GeneratedCheck(render, example, tuple(probes), tests, neighbors)
         seen = {(source, ())}
         seen.update((p.source, ()) for p in probes)
         tags = _TAGS.findall(source) if not python_mode else []

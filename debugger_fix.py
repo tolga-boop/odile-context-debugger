@@ -2172,14 +2172,17 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     failing = sorted(k for k, v in original.items() if not v)
 
     # A speculative observation is weaker than a project test. Only bind it
-    # during reduction, and only where original and full proposal agree.
+    # during reduction. Boolean checks protect original agreements. Fingerprints
+    # protect full-proposal behavior on structured alternatives, including fixes.
     def preservation(text):
         if not hasattr(type(check), "trim_checks"):
             return {}
         try:
             results = check.trim_checks(text)
             if not isinstance(results, dict) or not all(
-                type(k) is str and k.strip() and type(v) is bool for k, v in results.items()
+                type(k) is str and k.strip() and
+                (type(v) is bool or (type(v) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", v)))
+                for k, v in results.items()
             ):
                 raise ValueError("invalid preservation results")
         except Exception as exc:
@@ -2191,7 +2194,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     def preserves(current):
         if current.keys() != baseline.keys():
             raise _Unjudged("the preservation checks changed during trimming")
-        return all(current[k] for k, passed in baseline.items() if passed)
+        return all(current[k] == value for k, value in baseline.items() if value)
 
     def passes(text):
         if len(trials) >= MAX_TRIAL_RUNS:
@@ -2229,6 +2232,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
             trimmed, gap = [], None
             try:
                 baseline = confirmed = preservation(candidate)
+                if any(type(v) is str for v in baseline.values()) and preservation(candidate) != baseline:
+                    raise _Unjudged("the full proposal gave unstable results on neighboring inputs")
                 for _ in range(MAX_CHANGES + 1):
                     new = candidate.splitlines(True)
                     changes = _line_changes(lines, new)
