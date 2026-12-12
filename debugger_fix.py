@@ -1797,7 +1797,26 @@ def _loop_updates(loop):
                 yield assign.lineno - 1, update.end_lineno
 
 
-def _python_expressions(text):
+def _inserted_branch(node, before, lines, additions):
+    """Do not trim a newly inserted elif away from its body or a relocated fallback."""
+    start = node.lineno - 1
+    if start not in additions or not lines[start].lstrip().startswith("elif "):
+        return None
+    end = node.body[-1].end_lineno
+    old = additions[start]
+    if not all(additions.get(i) == old for i in range(start, end)):
+        return None
+    # A special case of splitting an else: the new arm still handles the
+    # formerly supported inputs and only the new fallback rejects the rest.
+    if (node.orelse and end < len(lines) and old < len(before)
+            and lines[end].strip() == "else:" and lines[end] == before[old]):
+        body = lines[node.body[0].lineno - 1:end]
+        if before[old + 1:old + 1 + len(body)] == body:
+            end = node.orelse[0].end_lineno
+    return start, end
+
+
+def _python_expressions(text, before=(), changes=()):
     """Keep dependent parts of a Python comprehension or condition together. Other text uses document checks."""
     try:
         tree = ast.parse(text)
@@ -1807,12 +1826,16 @@ def _python_expressions(text):
     if not any(isinstance(node, markers) for node in tree.body):
         return None
     linked = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.IfExp, ast.BoolOp)
+    additions = {j: i for i, stop, j, _ in changes if i == stop}
+    lines = text.splitlines(True) if additions else []
     spans = []
     for node in ast.walk(tree):
         if isinstance(node, linked) and node.end_lineno > node.lineno:
             spans.append((node.lineno - 1, node.end_lineno))
         elif isinstance(node, ast.While):
             spans.extend(_loop_updates(node))
+        elif additions and isinstance(node, ast.If) and (span := _inserted_branch(node, before, lines, additions)):
+            spans.append(span)
     return spans
 
 
@@ -2133,7 +2156,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                     if _size(changes) > MAX_CHANGES:
                         gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
                         break
-                    candidate_spans = _python_expressions(candidate) if python_spans is not None else []
+                    candidate_spans = _python_expressions(candidate, lines, changes) if python_spans is not None else []
                     keep, dropped = _trim(lines, new, changes, passes, python_spans or [], candidate_spans or [])
                     if not dropped:
                         gap = _unshown(changes, keep)

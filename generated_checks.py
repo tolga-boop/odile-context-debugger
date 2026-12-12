@@ -348,12 +348,60 @@ def isort_variants(source, expected):
                 yield Probe("alias pair", pair, clean, override)
 
 
-def generate(document, source, expected, render, *, variants=None):
+def _preserve_examples(sources, reported, run):
+    """Record original outputs only for inputs the caller identifies as known-good."""
+    if isinstance(sources, (str, bytes)):
+        raise TypeError("preserve requires a collection of input strings")
+    seen = set()
+    for source in sources:
+        if not isinstance(source, str):
+            raise TypeError("a preservation input must be a string")
+        if source == reported:
+            raise ValueError("the reported defect cannot be a preservation example")
+        if source in seen:
+            continue
+        seen.add(source)
+        value = run(source)
+        if value is None or run(source) != value:
+            raise ValueError("preservation example failed or changed on the original")
+        yield Probe("preserved example", source, value)
+
+
+def _table_examples(source, expected, observed, run):
+    """If a paragraph was mistaken for a table, protect actual tables in the same dialect."""
+    if not observed or not observed.lstrip().startswith("<table>") or not expected.lstrip().startswith("<p>"):
+        return
+    rows = source.strip().splitlines()
+    if len(rows) < 2 or any("\\|" in row for row in rows):
+        return
+    cells = [row.strip().strip("|").split("|") for row in rows]
+    width = len(cells[0])
+    if not 2 <= width <= 12 or any(len(row) != width for row in cells):
+        return
+    if any(not cell.strip() or re.fullmatch(r":?-+:?", cell.strip()) for cell in cells[1]):
+        return
+    # Retain the plain and partially empty delimiter forms only if the
+    # unmodified renderer recognizes them as tables on two runs.
+    bordered = [" | ".join(cell.strip() for cell in row) for row in cells]
+    for last in ("---", " "):
+        rule = " | ".join(["---"] * (width - 1) + [last])
+        if last == "---" and not rows[0].strip().startswith("|"):
+            variant = "\n".join([rows[0], rule, *rows[1:]]) + "\n"
+        else:
+            variant = "".join(f"| {line} |\n" for line in [bordered[0], rule, *bordered[1:]])
+        value = run(variant)
+        if value and value.lstrip().startswith("<table>") and run(variant) == value:
+            yield Probe("existing table", variant, value)
+
+
+def generate(document, source, expected, render, *, variants=None, preserve=()):
     """Build a check for debugger_fix.repair. Inspect check.probes for exact test data.
 
     Only use with deterministic transforms. Treat inferred examples as additional
     evidence, never a proof of correctness beyond those examples. A passing source
     file does not become a repair target through a generated expectation.
+    Pass public inputs from passing tests as preserve. Their stable original
+    output is required for every edit, including intermediate trim trials.
     """
     if not isinstance(source, str) or not isinstance(expected, str):
         raise TypeError("source and expected must be strings")
@@ -365,10 +413,13 @@ def generate(document, source, expected, render, *, variants=None):
     observed = run(source)
     if run(source) != observed:
         raise ValueError("unstable original example")
-    probes = []
+    if observed == expected:
+        return GeneratedCheck(render, example, ())
+    probes = list(_preserve_examples(preserve, source, run))
     python_mode = variants is python_variants or variants is isort_variants
-    if observed != expected and max(len(source), len(expected)) <= 4096:
+    if max(len(source), len(expected)) <= 4096:
         seen = {(source, ())}
+        seen.update((p.source, ()) for p in probes)
         tags = _TAGS.findall(source) if not python_mode else []
 
         def add(items, budget):
@@ -394,6 +445,7 @@ def generate(document, source, expected, render, *, variants=None):
             add(variants(source, expected), 8)
         if tags:
             add(_paired_marks(source, expected, observed, run), 2)
+        add(_table_examples(source, expected, observed, run), 2)
         add(_break_count(source, expected, run), 1)
         add(_preserved_boundaries(source, expected, run), 3)
         add(_passing_neighbors(source, expected, run), 2)

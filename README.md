@@ -72,18 +72,24 @@ Use a trusted local harness that can run a public example on a disposable copy o
 from debugger_fix import repair
 from generated_checks import generate
 
-def check_repair(document, issue, source, expected, render, writer):
-    check = generate(document, source, expected, render)
+def check_repair(document, issue, source, expected, render, writer, passing_inputs=()):
+    check = generate(document, source, expected, render, preserve=passing_inputs)
     return check.probes, repair(document, issue, check, check.with_examples(writer))
 ```
 
 `render(document, source, options)` returns a string for a deterministic result or `None` for an application exception. Raise on infrastructure errors. Keep untrusted candidate code in an isolated runner. The generator itself does no code execution or network access. The check labels include generated inputs and expectations, so use public examples when a remote writer receives retries.
 
-If the original already passes, only the reported example is used. Boundary checks move discarded text to the beginning and end, remove a shared edge character or wrap a list across lines. They are included only if the original produces the intended result twice. The generator also checks repeated line breaks after an inline removal when the original preserves the extra break on clean text. For a spacing problem around inline markup it tries other punctuation pairs and requires the original to carry those marks through in the same way. It screens generated HTML examples for changes to the sequence of recognizable tags. For a retry after a generated test fails, `with_examples` also supplies up to three other generated examples to preserve. It leaves the first prompt and the actual list of failing tests unchanged.
+If the reported example already passes, the debugger leaves the file alone. Otherwise, supply `preserve` with a list of public input strings from existing passing tests. For example, when fixing a parser that mistakes ordinary text for a table, include inputs that should still produce tables. Use the same options as the reported example. Choose cases where the current output is correct. This list is supplied by the caller. The generator cannot discover a project's tests on its own.
+
+For each distinct preservation input, the original must return the same string twice. An exception, unstable result or conflict with the reported input stops setup. The original outputs become required checks on the complete patch, every trial during trimming and the final replay. A failed check can inform the single retry. Include only examples and outputs that the writer is allowed to see.
+
+For a pipe-separated paragraph misread as an HTML table, the generator also tries two positive cases with explicit separators. One has a blank separator cell. It keeps each case only if the original recognizes the table consistently. During Python trimming, a newly inserted `elif` that carries the old `else` body stays with the replacement fallback.
+
+Boundary checks move discarded text to the beginning and end, remove a shared edge character or wrap a list across lines. They are included only if the original produces the intended result twice. The generator also checks repeated line breaks after an inline removal when the original preserves the extra break on clean text. For a spacing problem around inline markup it tries other punctuation pairs and requires the original to carry those marks through in the same way. It screens generated HTML examples for changes to the sequence of recognizable tags. For a retry after a generated test fails, `with_examples` also supplies up to three other generated examples to preserve. It leaves the first prompt and the actual list of failing tests unchanged.
 
 On a failing example the generator searches for nearby inputs that already produce the desired result. It also tries substitutions that pass through the original transform unchanged. These are inferred expectations. Review `check.probes`, especially when a changed word can also be syntax. Some inputs yield no extra checks. Independent tests remain necessary.
 
-For Python formatters that preserve operators, prefixes and literal text, pass `variants=python_variants` from `generated_checks`. For isort, `variants=isort_variants` also covers equivalent skip directives and redundant aliases. The runner must merge the supplied option overrides into the example settings. The generic generator sends no tool-specific options. Inputs or expected outputs over 4,096 characters use only the reported check.
+For Python formatters that preserve operators, prefixes and literal text, pass `variants=python_variants` from `generated_checks`. For isort, `variants=isort_variants` also covers equivalent skip directives and redundant aliases. The runner must merge the supplied option overrides into the example settings. The generic generator sends no tool-specific options. Above 4,096 characters the generator skips inferred variants. Explicit preservation examples still run.
 
 ## Two results you can replay
 
