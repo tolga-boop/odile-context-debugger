@@ -74,12 +74,14 @@ from generated_checks import generate
 
 def check_repair(document, issue, source, expected, render, writer):
     check = generate(document, source, expected, render)
-    return check.probes, repair(document, issue, check, writer)
+    return check.probes, repair(document, issue, check, check.with_examples(writer))
 ```
 
 `render(document, source, options)` returns a string for a deterministic result or `None` for an application exception. Raise on infrastructure errors. Keep untrusted candidate code in an isolated runner. The generator itself does no code execution or network access. The check labels include generated inputs and expectations, so use public examples when a remote writer receives retries.
 
-If the original already passes, only the reported example is used. On a failing example the generator searches for nearby inputs that already produce the desired result. It also tries substitutions that pass through the original transform unchanged. These are inferred expectations. Review `check.probes`, especially when a changed word can also be syntax. Some inputs yield no extra checks. Independent tests remain necessary.
+If the original already passes, only the reported example is used. Boundary checks move discarded text to the beginning and end, remove a shared edge character or wrap a list across lines. They are included only if the original produces the intended result twice. For a retry after a generated test fails, `with_examples` also supplies up to three other generated examples to preserve. It leaves the first prompt and the actual list of failing tests unchanged.
+
+On a failing example the generator searches for nearby inputs that already produce the desired result. It also tries substitutions that pass through the original transform unchanged. These are inferred expectations. Review `check.probes`, especially when a changed word can also be syntax. Some inputs yield no extra checks. Independent tests remain necessary.
 
 For Python formatters that preserve operators, prefixes and literal text, pass `variants=python_variants` from `generated_checks`. For isort, `variants=isort_variants` also covers equivalent skip directives and redundant aliases. The runner must merge the supplied option overrides into the example settings. The generic generator sends no tool-specific options. Inputs or expected outputs over 4,096 characters use only the reported check.
 

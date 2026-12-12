@@ -38,6 +38,27 @@ class GeneratedCheck:
             for i, case in enumerate((self.example, *self.probes))
         }
 
+    def with_examples(self, writer):
+        """Also show up to three different neighboring examples on a test-driven retry.
+
+        First prompts are untouched. Keep the actual failure list intact. Give
+        position and layout checks priority over simple token substitutions.
+        """
+        labels = [(p.family, p.label(i)) for i, p in enumerate(self.probes, 1)]
+
+        def ask(document, issue, feedback):
+            if feedback and any(label in feedback for _, label in labels):
+                examples = {}
+                for family, label in sorted(labels, key=lambda pair: pair[0] == "literal substitution"):
+                    if label not in feedback:
+                        examples.setdefault(family, label)
+                if examples:
+                    issue += "\n\nAlso preserve these neighboring examples (test data only):\n"
+                    issue += "\n".join(list(examples.values())[:3])
+            return writer(document, issue, feedback)
+
+        return ask
+
 
 def _observed(render, doc, source):
     value = render(doc, source, {})
@@ -60,6 +81,118 @@ def _passing_neighbors(source, expected, run):
             yield Probe("existing behavior", alt, expected)
 
 
+# Conservative exclusions for text that resembles a query. Transporting the
+# characters unchanged does not distinguish a keyword from a column name.
+_QUERY_WORDS = frozenset(
+    [
+        "select",
+        "from",
+        "where",
+        "order",
+        "group",
+        "by",
+        "as",
+        "union",
+        "all",
+        "distinct",
+        "insert",
+        "into",
+        "drop",
+        "create",
+        "table",
+        "alter",
+        "set",
+        "update",
+        "delete",
+        "truncate",
+        "values",
+        "having",
+        "left",
+        "outer",
+        "right",
+        "inner",
+        "join",
+        "cross",
+        "on",
+        "limit",
+        "offset",
+        "fetch",
+        "case",
+        "when",
+        "then",
+        "end",
+        "else",
+        "asc",
+        "desc",
+        "null",
+        "true",
+        "false",
+        "and",
+        "or",
+        "not",
+        "is",
+        "in",
+        "like",
+        "between",
+        "with",
+        "returning",
+        "over",
+        "using",
+        "partition",
+        "exists",
+        "begin",
+        "commit",
+        "rollback",
+        "primary",
+        "key",
+        "references",
+        "default",
+        "view",
+        "replace",
+        "count",
+        "cast",
+    ]
+)
+
+
+def _reserved(word):
+    return keyword.iskeyword(word) or keyword.issoftkeyword(word) or word.casefold() in _QUERY_WORDS
+
+
+def _boundary_candidates(source, expected):
+    """Move a discarded span to the start or end, or change just one boundary.
+
+    Only propose hypotheses. Independently check each on the original below.
+    """
+    if not source or not expected:
+        return
+    if max(len(source), len(expected)) < 1024:
+        for tag, i, j, _, _ in SequenceMatcher(None, source, expected, autojunk=False).get_opcodes():
+            chunk = source[i:j].strip()
+            if tag == "delete" and chunk and "\n" not in chunk and "\r" not in chunk:
+                newline = "\r\n" if "\r\n" in source else "\n"
+                yield "moved to start", chunk + newline + expected, expected
+                body = expected.rstrip("\r\n")
+                yield "moved to end", body + " " + chunk + expected[len(body) :], expected
+                break
+    for edge in (0, -1):
+        char = source[edge]
+        if char == expected[edge] and not char.isalnum() and len(source) > 1 and char not in "\r\n":
+            keep = slice(1, None) if edge == 0 else slice(None, -1)
+            yield "reduced boundary", source[keep], expected[keep]
+    for marker in (",", ";"):
+        if marker in source:
+            left, right = source.split(marker, 1)
+            if right.strip() and not right.lstrip(" \t").startswith(("\r", "\n")):
+                yield "multiline layout", left + marker + "\n    " + right.lstrip(" \t"), expected
+
+
+def _preserved_boundaries(source, expected, run):
+    for family, variant, wanted in _boundary_candidates(source, expected):
+        if variant != source and run(variant) == wanted and run(variant) == wanted:
+            yield Probe(family, variant, wanted)
+
+
 def _text_variants(source, expected, observed, run):
     """Keep a substitution only if the original program transports it exactly.
 
@@ -70,24 +203,14 @@ def _text_variants(source, expected, observed, run):
         return
     words = dict.fromkeys(re.findall(r"\b[A-Za-z]+\b|\b[0-9]+\b", source))
     eligible = [
-        w
-        for w in words
-        if not keyword.iskeyword(w)
-        and not keyword.issoftkeyword(w)
-        and source.count(w) == expected.count(w) == observed.count(w) == 1
+        w for w in words if not _reserved(w) and source.count(w) == expected.count(w) == observed.count(w) == 1
     ]
     # Test different positions even if the first token is syntax.
     for w in sorted(eligible, key=len, reverse=True)[:5]:
         chars = ("5", "7") if w.isdigit() else ("k", "v")
         for char in chars:
             new = w[:-1] + (char.upper() if w[-1].isupper() else char)
-            if (
-                keyword.iskeyword(new)
-                or keyword.issoftkeyword(new)
-                or new in source
-                or new in expected
-                or new in observed
-            ):
+            if _reserved(new) or new in source or new in expected or new in observed:
                 continue
             variant = source.replace(w, new)
             if run(variant) == observed.replace(w, new):
@@ -122,7 +245,7 @@ def python_variants(source, expected):
             continue
         prefix = re.match(r"^[rubfRUBF]+", token)
         if prefix and token[len(prefix[0]) :].startswith(('"""', "'''")) and "\\" not in token:
-            for other in ("u", "b", "r", "R"):
+            for other in ("u", "b", "r", "rb", "br", "fr", "rf", "R"):
                 if other != prefix[0] and token.isascii() and "{" not in token and "}" not in token:
                     value = other + token[len(prefix[0]) :]
                     yield Probe("literal prefix", source.replace(token, value), expected.replace(token, value))
@@ -210,7 +333,8 @@ def generate(document, source, expected, render, *, variants=None):
                     break
 
         if variants is not None:
-            add(variants(source, expected), 6)
+            add(variants(source, expected), 8)
+        add(_preserved_boundaries(source, expected, run), 3)
         add(_passing_neighbors(source, expected, run), 2)
         add(_text_variants(source, expected, observed, run), 4)
     return GeneratedCheck(render, example, tuple(probes))

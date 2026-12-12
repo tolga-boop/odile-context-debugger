@@ -122,3 +122,85 @@ class GeneratedChecks(unittest.TestCase):
         check = generate("doc", "hello?", "hello!", render)
         self.assertTrue(any(p.source == "hello!" for p in check.probes))
         self.assertFalse(all(check("candidate").values()))
+
+
+class PositionAndComposition(unittest.TestCase):
+    def test_moves_ignored_text_to_edges_before_accepting_a_patch(self):
+        src = "north # obsolete\nsouth"
+        goal = "north\nsouth"
+
+        def render(doc, s, options):
+            if s == src:
+                return "north south" if doc == "original" else goal
+            if s.startswith("# obsolete\n"):
+                return ("\n" if doc == "bad" else "") + s.split("\n", 1)[1]
+            if s.endswith(" # obsolete"):
+                return s.removesuffix(" # obsolete")
+            return s
+
+        check = generate("original", src, goal, render)
+        self.assertTrue(any(p.source == "# obsolete\n" + goal for p in check.probes))
+        self.assertTrue(any(p.source == goal + " # obsolete" for p in check.probes))
+        report = repair("original", "preserve newlines", check, lambda d, i, f: "bad" if f is None else "fixed")
+        self.assertEqual(report["candidate"], "fixed")
+        self.assertFalse(all(check("bad").values()))
+
+    def test_dont_impose_a_rule_when_the_position_changes_the_meaning(self):
+        check = generate("before", "alpha # note\nbeta", "alpha\nbeta", lambda d, s, o: s)
+        self.assertFalse(any(p.source.startswith("# note") for p in check.probes))
+
+    def test_no_sql_keyword_typos_in_variants(self):
+        check = generate("doc", "select orange from garden", "select orange\nfrom garden", lambda d, s, o: s)
+        self.assertTrue(any("orange" not in p.source for p in check.probes))
+        for p in check.probes:
+            self.assertIn("select", p.source)
+            self.assertIn("from", p.source)
+
+    def test_python_prefix_combinations_use_other_strings_too(self):
+        src = 'r"""notice"""\nimport data\n'
+        variants = {p.source.split('"')[0] for p in python_variants(src, src)}
+        self.assertTrue({"br", "rb", "rf", "fr"}.issubset(variants))
+        self.assertFalse(any("rb" in p.source for p in python_variants('r"""été"""', 'r"""été"""')))
+
+    def test_already_correct_wrapping_is_protected(self):
+        src = 'words = ["ß", "a"]\n'
+        goal = 'words = ["a", "ß"]\n'
+
+        def render(doc, s, o):
+            import json
+
+            if ",\n" in s and doc == "lossy":
+                return goal + "extra"
+            if ",\n" not in s and doc == "old":
+                return s
+            name, raw = s.split(" = ")
+            return name + " = " + json.dumps(sorted(json.loads(raw)), ensure_ascii=False) + "\n"
+
+        check = generate("old", src, goal, render, variants=python_variants)
+        self.assertTrue(any(",\n" in p.source and p.expected == goal for p in check.probes))
+        self.assertFalse(all(check("lossy").values()))
+        self.assertTrue(all(check("correct").values()))
+
+    def test_exception_can_still_yield_a_stable_reduction(self):
+        def render(doc, s, opts):
+            if s.endswith(";"):
+                return None
+            return s.upper()
+
+        check = generate("source", "echo;", "ECHO;", render)
+        self.assertTrue(any(p.source == "echo" and p.expected == "ECHO" for p in check.probes))
+
+    def test_retry_separates_previously_passing_examples_from_failures(self):
+        from generated_checks import GeneratedCheck, Probe
+
+        seed = Probe("example", "a", "A")
+        lost = Probe("position", "b", "B")
+        kept = Probe("layout", "c", "C")
+        checks = GeneratedCheck(None, seed, (lost, kept))
+        writer = checks.with_examples(lambda d, q, f: (q, f))
+        self.assertEqual(writer("doc", "issue", None), ("issue", None))
+        retry = writer("doc", "issue", [lost.label(1)])
+        self.assertEqual(retry[1], [lost.label(1)])
+        self.assertIn(kept.label(2), retry[0])
+        self.assertNotIn(lost.label(1), retry[0])
+        self.assertEqual(writer("doc", "issue", ["other"]), ("issue", ["other"]))
