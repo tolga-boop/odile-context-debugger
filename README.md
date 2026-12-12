@@ -81,6 +81,19 @@ def check_repair(document, issue, source, expected, render, writer, run_tests):
 
 If the reported example already passes, the debugger leaves the file alone. For a failing example, prefer `regressions=run_tests`. This callback takes the whole proposed file and returns a nonempty dictionary of test names to booleans. Run the existing project tests in their original configuration, including their assertions. Run them in isolation. Raise on infrastructure errors. The generator takes two readings of the original suite and requires consistent results with at least one passing test. A failure that predates the patch does not need to turn green. Missing or added tests invalidate a trial. The writer can see failing test names during a retry.
 
+For simple Python expressions the generator also checks bracket padding on numeric and quoted keys and where a long two-word comparison wraps. It requires a matching syntax tree and the expected spacing or line-break pattern in the report. These are inferred checks. Review the generated examples for the formatter and style under test.
+
+For Python formatter scoring code, `repair_formatter` offers one further local trial. Use it only with a sandboxed renderer and project tests. The normal `repair` entry point keeps its current budget.
+
+```python
+from generated_checks import generate, repair_formatter
+
+check = generate(document, source, expected, render, regressions=run_tests)
+result = repair_formatter(document, issue, check, writer)
+```
+
+The local trial requires two unsuccessful proposals. The second must fix some generated examples while keeping all earlier passes and the reported behavior. The checker looks for one call where the edit replaced an existing named weight with a conditional that retains the original fallback. It tries one integer already used at least twice in that parameter position, provided there is no competing integer literal. It changes only the new weight. It then verifies the combined edit against the original file, including project tests, trimming, undo and reapplication. The result carries the earlier attempts in `prior` when this trial runs. It uses no extra writer call. A passing result covers only the tested examples.
+
 For paired formatter commands such as `# fmt: off` and `# fmt: on`, the generator can test an opening explanation on the closing command too. This checks that formatting resumes. It skips literal substitutions inside colon-delimited comment commands.
 
 When an exact output is known to be correct, you can also supply `preserve` with a list of public input strings. For example, when fixing a parser that mistakes ordinary text for a table, include inputs that should still produce tables. Use the same options as the reported example. Choose cases where the current output is correct. This list is supplied by the caller. The generator cannot discover a project's tests on its own. Copying arbitrary old outputs can preserve the defect being fixed, especially when a test used different options.

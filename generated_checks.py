@@ -10,6 +10,7 @@ import io
 import keyword
 import re
 import tokenize
+from collections import Counter
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
@@ -282,6 +283,82 @@ def _paired_directives(source, expected, observed, run):
         yield Probe("paired directives", variant, expected.replace(old, new))
 
 
+def _python_shape(text):
+    """Ignore layout only. Never infer an example by editing string contents."""
+    if not text:
+        return None
+    try:
+        return ast.dump(ast.parse(text))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
+def _index_spacing(source, expected, observed, run):
+    """Test symmetric bracket padding across different subscript node kinds."""
+    m = re.fullmatch(r"((?:\w+ = )?\w+)\[(\w+):\](\n?)", source)
+    if not m:
+        return
+    prefix, key, end = m.groups()
+    if expected != f"{prefix}[ {key}: ]{end}" or observed != f"{prefix}[ {key}:]{end}":
+        return
+    # Confirm the padding policy independently before extending it to literals.
+    control = prefix + "[0]" + end
+    padded = prefix + "[ 0 ]" + end
+    if run(control) != padded or run(control) != padded:
+        return
+    yield Probe("index spacing", control, padded)
+    for item, tail in ((key + "::", ""), (repr(key), ""), (repr(key), "[0]")):
+        variant = f"{prefix}[{item}]{tail}{end}"
+        closing = ("[ 0 ]" if tail else "") + end
+        wanted = f"{prefix}[ {item} ]{closing}"
+        actual = run(variant)
+        if actual in (wanted, f"{prefix}[ {item}]{closing}") and run(variant) == actual:
+            yield Probe("index spacing", variant, wanted)
+
+
+def _compound_comparison(source, expected, observed, run):
+    """Transport a demonstrated break between operands across equal-width operators."""
+    m = re.fullmatch(r"((?:\w+ = )?\()(\w+) (is not|not in) (\w+)\)(\n?)", source)
+    if not m:
+        return
+    prefix, left, op, right, end = m.groups()
+    line = "\n" + " " * len(prefix)
+    if (expected != f"{prefix}{left}{line}{op} {right}){end}"
+            or observed != prefix + left + " " + op.replace(" ", line) + f" {right}){end}"):
+        return
+    other = "is not" if op == "not in" else "not in"
+    # Keep both line lengths constant, even for a singleton container.
+    forms = [(other, right)]
+    if len(right) > 3 and right[:-2].isidentifier() and not keyword.iskeyword(right[:-2]):
+        forms.append(("not in", "{" + right[:-2] + "}"))
+    for operator, operand in forms:
+        variant = f"{prefix}{left} {operator} {operand}){end}"
+        wanted = f"{prefix}{left}{line}{operator} {operand}){end}"
+        shape = _python_shape(variant)
+        if shape is None or _python_shape(wanted) != shape:
+            continue
+        actual = run(variant)
+        if _python_shape(actual) == shape and run(variant) == actual:
+            yield Probe("compound comparison", variant, wanted)
+    # A blanket newline before every such operator would break short expressions.
+    for operator in (op, other):
+        small = f"{prefix}a {operator} b){end}"
+        if run(small) == small and run(small) == small:
+            yield Probe("short comparison", small, small)
+
+
+def _expression_layout(source, expected, observed, run):
+    if len(source) > 180 or not source.isascii() or not observed:
+        return
+    if not any(marker in source for marker in (":]", " is not ", " not in ")):
+        return
+    shape = _python_shape(source)
+    if shape is None or _python_shape(expected) != shape or _python_shape(observed) != shape:
+        return
+    yield from _index_spacing(source, expected, observed, run)
+    yield from _compound_comparison(source, expected, observed, run)
+
+
 def _text_variants(source, expected, observed, run):
     """Keep a substitution only if the original program transports it exactly.
 
@@ -513,6 +590,96 @@ def generate(document, source, expected, render, *, variants=None, preserve=(), 
         add(_preserved_boundaries(source, expected, run), 3)
         add(_passing_neighbors(source, expected, run), 2)
         add(_paired_directives(source, expected, observed, run), 1)
+        add(_expression_layout(source, expected, observed, run), 4)
         add(_text_variants(source, expected, observed, run), 4)
     tests = _passing_assertions(document, regressions) if regressions is not None else None
     return GeneratedCheck(render, example, tuple(probes), tests)
+
+
+def _weight_alternative(document, proposal):
+    """Try one existing numeric setting in the new arm of a formatter scoring call."""
+    try:
+        before, after = ast.parse(document), ast.parse(proposal)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    weights = {
+        n.targets[0].id for n in before.body if isinstance(n, ast.Assign)
+        and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+        and n.targets[0].id.isupper() and isinstance(n.value, ast.Constant)
+        and type(n.value.value) is int and n.value.value > 0
+    }
+
+    def calls(tree):
+        # Restrict matching to plain calls in the same lexical scope.
+        def walk(node, scope):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope += (node.name,)
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and len(node.args) >= 2 and not node.keywords):
+                yield scope, node
+            for child in ast.iter_child_nodes(node):
+                yield from walk(child, scope)
+        return list(walk(tree, ()))
+
+    originals = calls(before)
+    proposed = calls(after)
+    old = Counter((s, ast.dump(c)) for s, c in originals)
+    new = Counter((s, ast.dump(c)) for s, c in proposed)
+    choices = []
+    for scope, call in proposed:
+        expr = call.args[-1]
+        if not (isinstance(expr, ast.IfExp) and isinstance(expr.body, ast.Name)
+                and isinstance(expr.orelse, ast.Name) and expr.body.id != expr.orelse.id
+                and {expr.body.id, expr.orelse.id} <= weights):
+            continue
+        signature = ast.dump(ast.Call(func=call.func, args=call.args[:-1] + [expr.orelse], keywords=[]))
+        if old[scope, ast.dump(call)] or old[scope, signature] != 1 or new[scope, signature]:
+            continue
+        # The only alternative is an unambiguous integer already used at
+        # least twice for that exact parameter. Never edit the condition.
+        values = [c.args[-1].value for _, c in originals
+                  if c.func.id == call.func.id and len(c.args) == len(call.args)
+                  and isinstance(c.args[-1], ast.Constant) and type(c.args[-1].value) is int]
+        if len(values) >= 2 and len(set(values)) == 1:
+            choices.append((expr.body, values[0]))
+    if len(choices) != 1:
+        return None
+    name, value = choices[0]
+    # AST column offsets count UTF-8 bytes.
+    lines = proposal.encode().split(b"\n")
+    row = lines[name.lineno - 1]
+    if row[name.col_offset:name.end_col_offset] != name.id.encode():
+        return None
+    lines[name.lineno - 1] = row[:name.col_offset] + str(value).encode() + row[name.end_col_offset:]
+    return b"\n".join(lines).decode()
+
+
+def repair_formatter(document, issue, check, writer):
+    """One optional local weight trial after a strictly improving, still failing retry.
+
+    Only use for Python formatter scoring code with isolated project assertions.
+    No additional writer calls. Keep the previous proof alongside any local trial.
+    """
+    from debugger_fix import prove, repair
+
+    proposals = []
+
+    def record(doc, question, feedback):
+        result = writer(doc, question, feedback)
+        proposals.append(result)
+        return result
+
+    prior = repair(document, issue, check, check.with_examples(record))
+    if (prior["status"] != "unproved" or len(proposals) != 2 or check.regressions is None
+            or any("tests" not in a for a in prior["attempts"])):
+        return prior
+    first, second = [{k for k, ok in a["tests"].items() if not ok} for a in prior["attempts"]]
+    probes = {p.label(i) for i, p in enumerate(check.probes, 1)}
+    if not set() < second < first <= probes:
+        return prior
+    alternative = _weight_alternative(document, proposals[-1])
+    if alternative is None:
+        return prior
+    result = prove(document, issue, check, lambda *_: alternative, attempts=1,
+                   _baseline=prior["runs"][0]["tests"])
+    return dict(result, prior=prior, rules=prior["rules"], proposer="local weight")
