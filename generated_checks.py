@@ -33,6 +33,14 @@ class GeneratedCheck:
     example: Probe
     probes: tuple
     regressions: object = None
+    trim_probes: tuple = ()
+
+    def trim_checks(self, document):
+        """Matches to the original on other inputs. Never use these to grade a writer."""
+        return {
+            probe.label(i): _observed(self.render, document, probe.source) == probe.expected
+            for i, probe in enumerate(self.trim_probes)
+        }
 
     def __call__(self, document):
         results = {
@@ -382,6 +390,31 @@ def _data_values(output):
     )
 
 
+_INTEGER = re.compile(r"0|-?[1-9][0-9]{0,17}")
+
+
+def _numeric_neighbors(source, run):
+    """Sample adjacent integers and the enclosing tens and hundreds.
+
+    Only the original's stable observations are recorded. They protect a trim
+    when the full patch also agrees, never constrain a new implementation.
+    """
+    if not _INTEGER.fullmatch(source):
+        return
+    value = int(source)
+    nearby = [value - 1, value + 1]
+    for step in (10, 100):
+        floor = value // step * step
+        nearby.extend((floor, floor + step))
+    for number in dict.fromkeys(nearby):
+        if number == value:
+            continue
+        other = str(number)
+        result = run(other)
+        if result is not None and run(other) == result:
+            yield Probe("numeric boundary", other, result)
+
+
 def _text_variants(source, expected, observed, run):
     """Keep a substitution only if the original program transports it exactly.
 
@@ -615,12 +648,16 @@ def generate(document, source, expected, render, *, variants=None, preserve=(), 
         add(_table_examples(source, expected, observed, run), 2)
         add(_break_count(source, expected, run), 1)
         add(_preserved_boundaries(source, expected, run), 3)
-        add(_passing_neighbors(source, expected, run), 2)
+        # A numeric transform need not be idempotent. Do not feed an answer
+        # back as an input or count whitespace spellings as different numbers.
+        if not _INTEGER.fullmatch(source):
+            add(_passing_neighbors(source, expected, run), 2)
         add(_paired_directives(source, expected, observed, run), 1)
         add(_expression_layout(source, expected, observed, run), 4)
-        add(_text_variants(source, expected, observed, run), 4)
+        if not _INTEGER.fullmatch(source):
+            add(_text_variants(source, expected, observed, run), 4)
     tests = _passing_assertions(document, regressions) if regressions is not None else None
-    return GeneratedCheck(render, example, tuple(probes), tests)
+    return GeneratedCheck(render, example, tuple(probes), tests, tuple(_numeric_neighbors(source, run)))
 
 
 def _weight_alternative(document, proposal):

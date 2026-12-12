@@ -37,6 +37,82 @@ class ProofScope(unittest.TestCase):
 
 
 class PythonEditScope(unittest.TestCase):
+    def test_split_of_an_existing_branch_preserves_its_unchanged_body(self):
+        old = "def fee(n):\n    if n <= 0:\n        return 0\n    return 9\n"
+        fixed = old.replace("if n <= 0:", "if n < 0:\n        return -1\n    if n == 0:")
+        result = repair(old, "Reject negatives", self._fees, lambda *_: fixed)
+        self.assertEqual(result.get("candidate"), fixed)
+
+    def test_unrelated_statements_inside_an_inserted_branch_are_still_removable(self):
+        old = "def fee(n):\n    return 9\n"
+        fixed = old.replace("    return 9", "    if n < 0:\n        return -1\n    return 9")
+        for extra in ["if n == -5: return 500", "debug = True"]:
+            with self.subTest(extra=extra):
+                edit = fixed.replace("return -1", extra + "\n        return -1")
+                result = repair(old, "Reject negatives", self._fees, lambda *_: edit)
+                self.assertEqual(result.get("candidate"), fixed)
+
+    @staticmethod
+    def _fees(text):
+        # Run only the local functions above, with empty builtins.
+        scope = {"__builtins__": {}}
+        try:
+            exec(text, scope)
+            return {"example": scope["fee"](-7) == -1 and scope["fee"](3) == 9}
+        except SyntaxError:
+            return {"example": False}
+
+    def test_inserted_guard_cannot_move_a_return_inside_the_previous_branch(self):
+        original = (
+            "def label(n):\n"
+            "    if n < 1:\n"
+            "        return 'empty'\n"
+            "    return show(n, prefix='batch',\n"
+            "                verbose=True)\n"
+            "limit = 7\n"
+        )
+        wanted = (
+            "def label(n):\n"
+            "    batches, extra = divmod(n, 12)\n"
+            "    if batches < 1:\n"
+            "        return 'empty'\n"
+            "    if extra == 0:\n"
+            "        return show(n, prefix='batch', verbose=True)\n"
+            "    return '%s plus %s' % (batches,\n"
+            "                           extra)\n"
+            "limit = 7\n"
+        )
+        invalid = []
+
+        def check(text):
+            if "return 'empty'\n        return show" in text:
+                invalid.append(text)
+            try:
+                compile(text, "<test>", "exec")
+            except SyntaxError:
+                return {"partial batch": False}
+            return {"partial batch": "divmod" in text and "plus" in text and "if batches" in text}
+
+        result = repair(original, "Show partial batches", check, lambda *_: wanted.replace("limit = 7", "limit = 8"))
+        self.assertEqual(invalid, [])
+        self.assertEqual(result.get("candidate"), wanted)
+
+    def test_removing_a_standalone_branch_still_removes_the_whole_branch(self):
+        old = "def fee(n):\n    if n < 0:\n        return 0\n    return 9\n"
+        wanted = old.replace("return 9", "return 12")
+        extra = "    if n == 6:\n        return 2\n"
+        proposal = wanted.replace("    return 12", extra + "    return 12")
+        split = []
+
+        def check(text):
+            if ("if n == 6" in text) != ("return 2" in text):
+                split.append(text)
+            return {"new fee": "return 12" in text}
+
+        result = repair(old, "Fix the fee", check, lambda *_: proposal)
+        self.assertEqual(result.get("candidate"), wanted)
+        self.assertEqual(split, [])
+
     def test_generator_guard_survives_a_check_that_only_covers_positive_values(self):
         original = (
             "def labels(items):\n"

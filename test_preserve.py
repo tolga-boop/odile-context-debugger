@@ -206,3 +206,79 @@ class NativeRegressionChecks(unittest.TestCase):
             source = f"# note: fmt: off\na =  3\n{alt}\nb=3\n"
             check = generate("old", source, source.replace("b=3", "b = 3"), lambda _, s, __: s)
             self.assertNotIn("paired directives", {p.family for p in check.probes})
+
+
+class NumericTrimming(unittest.TestCase):
+    def test_keep_a_whole_branch_when_a_known_boundary_would_change(self):
+        old = "def units(n):\n    return str(n)\nlimit = 2\n"
+        fixed = (
+            "def units(n):\n"
+            "    if n % 100 == 0:\n"
+            "        return str(n)\n"
+            "    return str(n) + ' units'\nlimit = 2\n"
+        )
+
+        def render(doc, source, options):
+            n = int(source)
+            if "units'" in doc and ("n % 100" not in doc or n % 100):
+                return f"{n} units"
+            return str(n)
+
+        check = generate(old, "327", "327 units", render)
+        result = repair(old, "Add units", check, lambda *_: fixed.replace("limit = 2", "limit = 5"))
+        self.assertEqual(result.get("candidate"), fixed)
+        self.assertIn("300", {p.source for p in check.trim_probes})
+        self.assertTrue(any(False in r.get("preserved", {}).values() for r in result["runs"]))
+
+    def test_neighboring_numbers_never_force_the_original_bug_onto_the_writer(self):
+        old = "scale = 1\n"
+        fixed = "scale = 2\n"
+        def render(doc, source, opts):
+            return str(int(source) * (2 if "2" in doc else 1))
+        check = generate(old, "-382", "-764", render)
+        self.assertFalse(any(p.source.strip() == "-382" for p in check.probes))
+        self.assertIn("-300", {p.source for p in check.trim_probes})
+        self.assertEqual(repair(old, "double", check, lambda *_: fixed)["candidate"], fixed)
+
+    def test_boundary_sampling_is_bounded_and_skips_invalid_or_unstable_inputs(self):
+        seen = {}
+        def render(doc, source, opts):
+            seen[source] = seen.get(source, 0) + 1
+            if source == "400":
+                return None
+            return str(seen[source]) if source == "300" else "unchanged"
+
+        check = generate("old", "327", "changed", render)
+        samples = {p.source for p in check.trim_probes}
+        self.assertGreater(len(samples), 0)
+        self.assertLessEqual(len(samples), 6)
+        self.assertTrue(samples.isdisjoint({"300", "400", "327"}))
+        for source in ("009", "1.20", "2**8", "1" * 50):
+            self.assertEqual(generate("old", source, "changed", render).trim_probes, ())
+
+    def test_boundary_check_changing_on_reapply_ends_the_proof(self):
+        class Check:
+            visits = 0
+
+            def __call__(self, text):
+                return {"fixed": text == "ok = True\n"}
+
+            def trim_checks(self, text):
+                self.visits += 1
+                return {"neighbor": self.visits > 1}
+
+        result = repair("ok = False\n", "fix", Check(), lambda *_: "ok = True\n")
+        self.assertEqual(result["status"], "inconclusive")
+
+    def test_check_exception_does_not_prove_the_trim_necessary(self):
+        class Check:
+            def __call__(self, text):
+                return {"fixed": "ok = True" in text}
+
+            def trim_checks(self, text):
+                if "ok = True" in text and "extra" not in text:
+                    raise RuntimeError("missing comparison")
+                return {"neighbor": True}
+
+        result = repair("ok = False\n", "fix", Check(), lambda *_: "ok = True\nextra = 3\n")
+        self.assertEqual(result["status"], "inconclusive")

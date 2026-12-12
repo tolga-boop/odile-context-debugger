@@ -1798,14 +1798,18 @@ def _loop_updates(loop):
 
 
 def _inserted_branch(node, before, lines, additions):
-    """Do not trim a newly inserted elif away from its body or a relocated fallback."""
+    """Keep an inserted condition with its suite, even when the suite replaces old lines."""
     start = node.lineno - 1
-    if start not in additions or not lines[start].lstrip().startswith("elif "):
+    if start not in additions:
         return None
     end = node.body[-1].end_lineno
+    # Dropping just the header can silently nest a return in the preceding
+    # suite. The body may be a rewritten fallback rather than an insertion.
+    if not lines[start].lstrip().startswith("elif "):
+        return start, end
     old = additions[start]
     if not all(additions.get(i) == old for i in range(start, end)):
-        return None
+        return start, end
     # A special case of splitting an else: the new arm still handles the
     # formerly supported inputs and only the new fallback rejects the rest.
     if (node.orelse and end < len(lines) and old < len(before)
@@ -1816,7 +1820,32 @@ def _inserted_branch(node, before, lines, additions):
     return start, end
 
 
-def _python_expressions(text, before=(), changes=()):
+def _branch_parts(tree, before, lines, additions, spans, subtrials):
+    """Recognize a split before a retained body and optional statements inside a new arm."""
+    for parent in ast.walk(tree):
+        for _, suite in ast.iter_fields(parent):
+            if not isinstance(suite, list):
+                continue
+            for prev, arm in pairwise(suite):
+                if not isinstance(prev, ast.If) or not isinstance(arm, ast.If):
+                    continue
+                old = additions.get(arm.lineno - 1)
+                # The old body is now reached via the second guard. The narrowed
+                # preceding condition and both arms must be tested together.
+                if old is not None and old < len(before) and lines[arm.body[0].lineno - 1] == before[old]:
+                    spans.append((prev.lineno - 1, arm.body[-1].end_lineno))
+
+        if not isinstance(parent, ast.If) or parent.lineno - 1 not in additions or len(parent.body) < 2:
+            continue
+        for stmt in parent.body:
+            start, end = stmt.lineno - 1, stmt.end_lineno
+            # Whole inserted statements are safe to try separately inside a
+            # retained arm. Do not split one-line suites or undo replacements.
+            if start > parent.lineno - 1 and all(i in additions for i in range(start, end)):
+                subtrials.append((start, end))
+
+
+def _python_expressions(text, before=(), changes=(), subtrials=None):
     """Keep dependent parts of a Python comprehension or condition together. Other text uses document checks."""
     try:
         tree = ast.parse(text)
@@ -1828,15 +1857,21 @@ def _python_expressions(text, before=(), changes=()):
     linked = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.IfExp, ast.BoolOp)
     additions = {j: i for i, stop, j, _ in changes if i == stop}
     lines = text.splitlines(True) if additions else []
-    spans = []
+    spans, branches = [], []
     for node in ast.walk(tree):
         if isinstance(node, linked) and node.end_lineno > node.lineno:
             spans.append((node.lineno - 1, node.end_lineno))
         elif isinstance(node, ast.While):
             spans.extend(_loop_updates(node))
         elif additions and isinstance(node, ast.If) and (span := _inserted_branch(node, before, lines, additions)):
-            spans.append(span)
-    return spans
+            branches.append(span)
+    if additions and subtrials is not None:
+        parts = []
+        _branch_parts(tree, before, lines, additions, spans, parts)
+        # Secondary trials must still respect linked expressions and loop writes.
+        subtrials.extend((a, b) for a, b in parts
+                         if not any(lo < b and a < hi for lo, hi in spans))
+    return spans + branches
 
 
 def _change_groups(changes, original_spans, proposed_spans):
@@ -1856,17 +1891,22 @@ def _change_groups(changes, original_spans, proposed_spans):
     return groups
 
 
-def _trim(lines, new, changes, passes, original_spans, proposed_spans):
+def _trim(lines, new, changes, passes, original_spans, proposed_spans, subtrials):
     """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
     and again until undoing any one kept change either makes a test fail or alters no byte of the text: dropping one
     change can make an earlier one needless. Returns the changes still kept and the original line numbers of the
     dropped ones."""
     groups = _change_groups(changes, original_spans, proposed_spans)
+    whole = len(groups)
+    for start, end in subtrials:
+        part = {k for k, (_, _, lo, hi) in enumerate(changes) if start <= lo < hi <= end}
+        if part and part not in groups:
+            groups.append(part)
     keep, trimmed, original = set(range(len(changes))), [], "".join(lines)
     current, again = _assemble(lines, new, changes, keep), True
     while again:
         again = False
-        for group in groups:
+        for index, group in enumerate(groups):
             if group.isdisjoint(keep):
                 continue
             trial = _assemble(lines, new, changes, keep - group)
@@ -1875,6 +1915,12 @@ def _trim(lines, new, changes, passes, original_spans, proposed_spans):
                 # thrown out either: "a" -> "a\n\n" kept its needless blank line once that line ending had been
                 # written off first (fourth review); with it in place, undoing the blank line is tried and passes.
                 continue
+            if index >= whole:
+                # Never present a suite with its last statement deleted.
+                try:
+                    ast.parse(trial)
+                except (SyntaxError, ValueError, RecursionError):
+                    continue
             if trial != original and passes(trial):
                 keep.difference_update(group)
                 for k in group:
@@ -2073,7 +2119,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
     test, undoing any one independent change makes a test fail or alters no byte (a rewrite that changes its number
     of lines and cannot be matched line to line is refused instead), the original fails again and the proposal passes
-    again. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
+    again. Optional trim_checks(text) observations constrain only reductions:
+    a match on the full proposal must remain a match. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
@@ -2115,6 +2162,28 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     python_spans = _python_expressions(text)
     failing = sorted(k for k, v in original.items() if not v)
 
+    # A speculative observation is weaker than a project test. Only bind it
+    # during reduction, and only where original and full proposal agree.
+    def preservation(text):
+        if not hasattr(type(check), "trim_checks"):
+            return {}
+        try:
+            results = check.trim_checks(text)
+            if not isinstance(results, dict) or not all(
+                type(k) is str and k.strip() and type(v) is bool for k, v in results.items()
+            ):
+                raise ValueError("invalid preservation results")
+        except Exception as exc:
+            raise _Unjudged("the preservation check failed") from exc
+        if results:
+            runs[-1]["preserved"] = dict(results)
+        return dict(results)
+
+    def preserves(current):
+        if current.keys() != baseline.keys():
+            raise _Unjudged("the preservation checks changed during trimming")
+        return all(current[k] for k, passed in baseline.items() if passed)
+
     def passes(text):
         if len(trials) >= MAX_TRIAL_RUNS:
             raise _Unjudged(f"checking this proposal change by change takes more than {MAX_TRIAL_RUNS} trial runs of the check")
@@ -2124,7 +2193,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
             # nothing was learned from this run, and nothing more is tried (9 Dec 2026 review: a crash on a trial
             # version counted as "this change is needed")
             raise _Unjudged("the check failed or its tests changed on a trial version")
-        return all(r.values())
+        return all(r.values()) and preserves(preservation(text))
 
     feedback = None
     for _ in range(attempts):
@@ -2150,14 +2219,16 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
             trials.clear()  # the ceiling is per proposal
             trimmed, gap = [], None
             try:
+                baseline = confirmed = preservation(candidate)
                 for _ in range(MAX_CHANGES + 1):
                     new = candidate.splitlines(True)
                     changes = _line_changes(lines, new)
                     if _size(changes) > MAX_CHANGES:
                         gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
                         break
-                    candidate_spans = _python_expressions(candidate, lines, changes) if python_spans is not None else []
-                    keep, dropped = _trim(lines, new, changes, passes, python_spans or [], candidate_spans or [])
+                    subtrials = []
+                    candidate_spans = _python_expressions(candidate, lines, changes, subtrials) if python_spans is not None else []
+                    keep, dropped = _trim(lines, new, changes, passes, python_spans or [], candidate_spans or [], subtrials)
                     if not dropped:
                         gap = _unshown(changes, keep)
                         break
@@ -2172,6 +2243,9 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                     result = observe(candidate)
                     if not result or result.keys() != original.keys() or not all(result.values()):
                         return report("inconclusive", reason="the trimmed proposal did not pass again")
+                    confirmed = preservation(candidate)
+                    if not preserves(confirmed):
+                        return report("inconclusive", reason="the trimmed proposal did not pass again")
                 if python_spans is None:
                     gap = gap or _proof_gap(text, candidate, issue, passes)
             except _Unjudged as stop:
@@ -2180,8 +2254,12 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                 tries[-1]["reason"] = gap
                 feedback = [Note(gap)]
                 continue
-            if observe(document) != original or observe(candidate) != result:
-                return report("inconclusive", reason="undo or reapply did not repeat the results")
+            try:
+                if (observe(document) != original or observe(candidate) != result
+                        or preservation(candidate) != confirmed):
+                    return report("inconclusive", reason="undo or reapply did not repeat the results")
+            except _Unjudged as stop:
+                return report("inconclusive", reason=str(stop))
             return report("proved", candidate=candidate, lines=_changes(lines, candidate), fixed=failing,
                           trimmed=trimmed)
         feedback = sorted(k for k, v in result.items() if not v)
