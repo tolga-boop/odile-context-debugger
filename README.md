@@ -64,6 +64,25 @@ Use disposable copies. The callback must evaluate each supplied string afresh an
 
 The editor recognizes explicit substitutions and a limited set of Markdown defects. It cannot infer missing product facts. Its line ranking is a search aid. The optional `assisted` function and `diagnose(..., ask=writer)` pass excerpts to your callback as `writer(question, max_tokens)`. Use a trusted local writer for private text. The viewer below replays a separate, fixed experiment.
 
+### Generate checks for a text transformation
+
+Use a trusted local harness that can run a public example on a disposable copy of each candidate. The caller supplies the original input and desired output. Build the checks before calling the writer.
+
+```python
+from debugger_fix import repair
+from generated_checks import generate
+
+def check_repair(document, issue, source, expected, render, writer):
+    check = generate(document, source, expected, render)
+    return check.probes, repair(document, issue, check, writer)
+```
+
+`render(document, source, options)` returns a string for a deterministic result or `None` for an application exception. Raise on infrastructure errors. Keep untrusted candidate code in an isolated runner. The generator itself does no code execution or network access. The check labels include generated inputs and expectations, so use public examples when a remote writer receives retries.
+
+If the original already passes, only the reported example is used. On a failing example the generator searches for nearby inputs that already produce the desired result. It also tries substitutions that pass through the original transform unchanged. These are inferred expectations. Review `check.probes`, especially when a changed word can also be syntax. Some inputs yield no extra checks. Independent tests remain necessary.
+
+For Python formatters that preserve operators, prefixes and literal text, pass `variants=python_variants` from `generated_checks`. For isort, `variants=isort_variants` also covers equivalent skip directives and redundant aliases. The runner must merge the supplied option overrides into the example settings. The generic generator sends no tool-specific options. Inputs or expected outputs over 4,096 characters use only the reported check.
+
 ## Two results you can replay
 
 - **Empty form fields, Qwen writing an edit.** Start with implementation A and add form-field documentation C. An existing one-to-one test recovers, taking the suite from 3/5 to 4/5. The empty-field bug still fails.
