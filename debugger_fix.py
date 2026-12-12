@@ -1845,7 +1845,7 @@ def _branch_parts(tree, before, lines, additions, spans, subtrials):
                 subtrials.append((start, end))
 
 
-def _python_expressions(text, before=(), changes=(), subtrials=None):
+def _python_expressions(text, before=(), changes=(), subtrials=None, *, original_branches=None):
     """Keep dependent parts of a Python comprehension or condition together. Other text uses document checks."""
     try:
         tree = ast.parse(text)
@@ -1863,6 +1863,8 @@ def _python_expressions(text, before=(), changes=(), subtrials=None):
             spans.append((node.lineno - 1, node.end_lineno))
         elif isinstance(node, ast.While):
             spans.extend(_loop_updates(node))
+        elif original_branches is not None and isinstance(node, ast.If):
+            original_branches.append((node.lineno - 1, node.end_lineno))
         elif additions and isinstance(node, ast.If) and (span := _inserted_branch(node, before, lines, additions)):
             branches.append(span)
     if additions and subtrials is not None:
@@ -1872,6 +1874,12 @@ def _python_expressions(text, before=(), changes=(), subtrials=None):
         subtrials.extend((a, b) for a, b in parts
                          if not any(lo < b and a < hi for lo, hi in spans))
     return spans + branches
+
+
+def _deleted_branches(changes, branches):
+    """Restore a deleted guard and its body together. Each line alone may be invalid."""
+    removed = {i for lo, hi, start, end in changes if start == end for i in range(lo, hi)}
+    return [(lo, hi) for lo, hi in branches if lo in removed and all(i in removed for i in range(lo, hi))]
 
 
 def _change_groups(changes, original_spans, proposed_spans):
@@ -2159,7 +2167,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
     if all(original.values()):
         return report("already passing")
     lines = text.splitlines(True)
-    python_spans = _python_expressions(text)
+    original_branches = []
+    python_spans = _python_expressions(text, original_branches=original_branches)
     failing = sorted(k for k, v in original.items() if not v)
 
     # A speculative observation is weaker than a project test. Only bind it
@@ -2228,7 +2237,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None):
                         break
                     subtrials = []
                     candidate_spans = _python_expressions(candidate, lines, changes, subtrials) if python_spans is not None else []
-                    keep, dropped = _trim(lines, new, changes, passes, python_spans or [], candidate_spans or [], subtrials)
+                    original_spans = (python_spans or []) + _deleted_branches(changes, original_branches)
+                    keep, dropped = _trim(lines, new, changes, passes, original_spans, candidate_spans or [], subtrials)
                     if not dropped:
                         gap = _unshown(changes, keep)
                         break

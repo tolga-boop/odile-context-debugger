@@ -37,6 +37,50 @@ class ProofScope(unittest.TestCase):
 
 
 class PythonEditScope(unittest.TestCase):
+    def test_restore_a_deleted_guard_as_one_edit_when_a_branch_moves(self):
+        original = (
+            "def label(n):\n"
+            "    if n == 1:\n"
+            "        return 'single'\n"
+            "    if n < 100:\n"
+            "        return str(n)\n"
+            "    return 'many'\n"
+        )
+        proposal = (
+            "def label(n):\n"
+            "    if n < 100:\n"
+            "        n = int(n)\n"
+            "        if n == 1:\n"
+            "            return 'single'\n"
+            "        return str(n)\n"
+            "    return 'many'\n"
+        )
+        def check(text):
+            try:
+                compile(text, "<label>", "exec")
+            except SyntaxError:
+                return {"whole quantities": False}
+            return {"whole quantities": "n = int(n)" in text}
+
+        result = repair(original, "Display whole quantities", check, lambda *_: proposal)
+        expected = original.replace("        return str(n)", "        n = int(n)\n        return str(n)")
+        self.assertEqual(result.get("candidate"), expected)
+
+    def test_keep_a_necessary_deletion_while_restoring_an_unrelated_guard(self):
+        discount = "    if n == 8:\n        return 4\n"
+        invalid = "    if n < 0:\n        return 1\n"
+        proposal = "def price(n):\n    return n\n"
+        original = proposal.replace("    return n", discount + invalid + "    return n")
+        def check(text):
+            try:
+                compile(text, "<price>", "exec")
+            except SyntaxError:
+                return {"signed amount": False}
+            return {"signed amount": "if n < 0" not in text}
+
+        result = repair(original, "Keep negative prices", check, lambda *_: proposal)
+        self.assertEqual(result.get("candidate"), original.replace(invalid, ""))
+
     def test_split_of_an_existing_branch_preserves_its_unchanged_body(self):
         old = "def fee(n):\n    if n <= 0:\n        return 0\n    return 9\n"
         fixed = old.replace("if n <= 0:", "if n < 0:\n        return -1\n    if n == 0:")
