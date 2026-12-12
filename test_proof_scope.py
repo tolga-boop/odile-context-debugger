@@ -69,3 +69,42 @@ class PythonEditScope(unittest.TestCase):
         check = lambda text: {"port": "443" in text}
         result = prove(original, "Correct the port", check, lambda *_: candidate)
         self.assertEqual(result["candidate"], fixed)
+
+
+class LoopProgress(unittest.TestCase):
+    def test_never_trial_a_partial_loop_update(self):
+        original = (
+            "def clean(items):\n"
+            "    while items[0]:\n"
+            "        if items[0] == 'skip':\n"
+            "            items.pop(0)\n"
+            "        else:\n"
+            "            items[0] = ''\n"
+            "mode = 1\n"
+        )
+        wanted = original.replace(
+            "        if items[0] == 'skip':",
+            "        if items[0].isspace():\n"
+            "            rest = items[0].rstrip()\n"
+            "            items[0] = rest\n"
+            "        elif items[0] == 'skip':",
+        )
+        partial = []
+        def safe_check(text):
+            # Simulate a non-advancing loop without executing it.
+            if "rest =" in text and "items[0] = rest" not in text:
+                partial.append(text)
+                raise TimeoutError
+            return {"whitespace": wanted.split("mode =")[0] in text}
+        proposal = wanted.replace("mode = 1", "mode = 2")
+        result = repair(original, "normalize space", safe_check, lambda *_: proposal)
+        self.assertEqual(partial, [])
+        self.assertEqual(result.get("candidate"), wanted)
+
+    def test_independent_loop_statement_can_still_be_removed(self):
+        original = "def f(items):\n    while items[0]:\n        items[0] = 2\n"
+        wanted = original.replace("= 2", "= 0")
+        proposal = wanted.replace("        items[0] =", "        extra = 7\n        items[0] =")
+        check = lambda t: {"reset": "items[0] = 0" in t}
+        result = repair(original, "reset", check, lambda *_: proposal)
+        self.assertEqual(result.get("candidate"), wanted)

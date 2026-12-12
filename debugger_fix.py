@@ -11,6 +11,7 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 from hashlib import sha256
+from itertools import pairwise
 from urllib.parse import unquote
 
 _SKIP = {
@@ -1769,6 +1770,33 @@ def _assemble(lines, new, changes, keep):
     return text
 
 
+def _loop_updates(loop):
+    """Keep a temporary and its immediately dependent state update in the same trial.
+
+    Removing just the write can leave a while loop processing the same item
+    forever. Walk the loop's branches only, without descending into functions.
+    """
+    pending = [loop.body]
+    while pending:
+        statements = pending.pop()
+        for branch in statements:
+            if isinstance(branch, ast.If):
+                pending.extend((branch.body, branch.orelse))
+        for assign, update in pairwise(statements):
+            if not (isinstance(assign, ast.Assign) and isinstance(update, ast.Assign)):
+                continue
+            if len(assign.targets) != 1 or not isinstance(assign.targets[0], ast.Name):
+                continue
+            if len(update.targets) != 1 or not isinstance(update.targets[0], (ast.Subscript, ast.Attribute)):
+                continue
+            if assign.end_lineno + 1 != update.lineno:
+                continue
+            name = assign.targets[0].id
+            if any(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
+                   for n in ast.walk(update.value)):
+                yield assign.lineno - 1, update.end_lineno
+
+
 def _python_expressions(text):
     """Keep dependent parts of a Python comprehension or condition together. Other text uses document checks."""
     try:
@@ -1779,8 +1807,13 @@ def _python_expressions(text):
     if not any(isinstance(node, markers) for node in tree.body):
         return None
     linked = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.IfExp, ast.BoolOp)
-    return [(node.lineno - 1, node.end_lineno) for node in ast.walk(tree)
-            if isinstance(node, linked) and node.end_lineno > node.lineno]
+    spans = []
+    for node in ast.walk(tree):
+        if isinstance(node, linked) and node.end_lineno > node.lineno:
+            spans.append((node.lineno - 1, node.end_lineno))
+        elif isinstance(node, ast.While):
+            spans.extend(_loop_updates(node))
+    return spans
 
 
 def _change_groups(changes, original_spans, proposed_spans):

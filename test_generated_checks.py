@@ -130,8 +130,10 @@ class PositionAndComposition(unittest.TestCase):
         goal = "north\nsouth"
 
         def render(doc, s, options):
-            if s == src:
-                return "north south" if doc == "original" else goal
+            if " # obsolete\n" in s:
+                if doc == "original":
+                    return s.replace(" # obsolete\n", " ")
+                return s.replace(" # obsolete", "")
             if s.startswith("# obsolete\n"):
                 return ("\n" if doc == "bad" else "") + s.split("\n", 1)[1]
             if s.endswith(" # obsolete"):
@@ -204,3 +206,54 @@ class PositionAndComposition(unittest.TestCase):
         self.assertIn(kept.label(2), retry[0])
         self.assertNotIn(lost.label(1), retry[0])
         self.assertEqual(writer("doc", "issue", ["other"]), ("issue", ["other"]))
+
+
+class RepeatedBreaks(unittest.TestCase):
+    def test_preserves_the_number_of_breaks_around_removed_inline_text(self):
+        def render(doc, s, opts):
+            import re
+
+            if doc == "old":
+                return re.sub(r" !meta\n+", " ", s)
+            if doc == "lossy":
+                return re.sub(r" !meta\n+", "\n", s)
+            return s.replace(" !meta", "")
+
+        check = generate("old", "item !meta\nnext", "item\nnext", render)
+        self.assertTrue(
+            any(p.source == "item !meta\n\nnext" and p.expected == "item\n\nnext" for p in check.probes)
+        )
+        self.assertFalse(all(check("lossy").values()))
+        self.assertTrue(all(check("ok").values()))
+
+    def test_avoid_break_hypothesis_for_a_collapsing_renderer(self):
+        check = generate("old", "item !meta\nnext", "item\nnext", lambda d, s, o: s.replace("\n\n", "\n"))
+        self.assertFalse(any(p.family == "repeated line break" for p in check.probes))
+
+
+class InlineMarks(unittest.TestCase):
+    def test_alternative_punctuation_only_if_original_transports_it(self):
+        src = "Read (<strong>this</strong>)"
+        goal = "Read (**this**)"
+
+        def render(doc, s, o):
+            if s.startswith("Read {"):
+                return "curly syntax is special here"
+            value = s.replace("<strong>", "**").replace("</strong>", "**")
+            if doc == "bad" and "[" not in s:
+                return value
+            return value.replace("(**this**)", "( **this** )").replace("[**this**]", "[ **this** ]")
+
+        check = generate("before", src, goal, render)
+        self.assertTrue(any(p.expected == "Read [**this**]" for p in check.probes))
+        self.assertFalse(any("{" in p.source for p in check.probes))
+        self.assertFalse(all(check("bad").values()))
+
+    def test_no_orphan_tags_introduced_by_moving_markup(self):
+        import re
+
+        src = "<p>read <i>this</i></p>"
+        check = generate("doc", src, "read _this_", lambda d, s, o: re.sub("<[^>]*>", "", s))
+        self.assertTrue(check.probes)
+        for p in check.probes:
+            self.assertEqual(re.findall("</?[a-z]+>", p.source), ["<p>", "<i>", "</i>", "</p>"])

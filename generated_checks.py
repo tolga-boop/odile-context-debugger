@@ -187,6 +187,61 @@ def _boundary_candidates(source, expected):
                 yield "multiline layout", left + marker + "\n    " + right.lstrip(" \t"), expected
 
 
+_TAGS = re.compile(r"</?[a-zA-Z][\w:-]*(?:[ \t][^>\n]*)?/?>")
+
+
+def _paired_marks(source, expected, observed, run):
+    """Vary matched punctuation around inline markup in a spacing-only defect.
+
+    Only infer a replacement when the original transports the new marks
+    exactly and nothing else changes. Do not rewrite nested punctuation.
+    """
+    if not observed or observed.replace(" ", "") != expected.replace(" ", ""):
+        return
+    pairs = ("()", "[]", "{}")
+    for left, right in pairs:
+        if any(value.count(left) != 1 or value.count(right) != 1 for value in (source, expected, observed)):
+            continue
+        span = source.partition(left)[2].partition(right)[0]
+        if not (span.startswith("<") and span.endswith(">") and len(_TAGS.findall(span)) >= 2):
+            continue
+        for opening, closing in pairs:
+            if any(opening in v or closing in v for v in (source, expected, observed)):
+                continue
+            mapping = str.maketrans({left: opening, right: closing})
+            variant = source.translate(mapping)
+            if run(variant) == observed.translate(mapping):
+                yield Probe("paired punctuation", variant, expected.translate(mapping))
+
+
+def _break_count(source, expected, run):
+    """Distinguish keeping a line ending from forcing a single one.
+
+    Only infer this relation for a pure inline removal. Check the doubled
+    break without the removed text on the unmodified program first.
+    """
+    if not expected or len(source) <= len(expected) or len(source) >= 1024:
+        return
+    changes = [
+        op for op in SequenceMatcher(None, source, expected, autojunk=False).get_opcodes() if op[0] != "equal"
+    ]
+    if len(changes) != 1:
+        return
+    tag, i, j, pos, _ = changes[0]
+    if tag != "delete" or not source[i:j].strip() or not source[:i].strip():
+        return
+    if "\n" in source[i:j] or "\r" in source[i:j]:
+        return
+    line_end = "\r\n" if source.startswith("\r\n", j) else "\n"
+    if not source.startswith(line_end, j) or not source[j:].strip():
+        return
+    if source.startswith(line_end * 2, j):
+        return
+    target = expected[:pos] + line_end + expected[pos:]
+    if run(target) == target and run(target) == target:
+        yield Probe("repeated line break", source[:j] + line_end + source[j:], target)
+
+
 def _preserved_boundaries(source, expected, run):
     for family, variant, wanted in _boundary_candidates(source, expected):
         if variant != source and run(variant) == wanted and run(variant) == wanted:
@@ -314,11 +369,14 @@ def generate(document, source, expected, render, *, variants=None):
     python_mode = variants is python_variants or variants is isort_variants
     if observed != expected and max(len(source), len(expected)) <= 4096:
         seen = {(source, ())}
+        tags = _TAGS.findall(source) if not python_mode else []
 
         def add(items, budget):
             for item in items:
                 key = item.source, tuple(sorted(item.options.items()))
                 if key in seen:
+                    continue
+                if tags and _TAGS.findall(item.source) != tags:
                     continue
                 if python_mode:
                     try:
@@ -334,6 +392,9 @@ def generate(document, source, expected, render, *, variants=None):
 
         if variants is not None:
             add(variants(source, expected), 8)
+        if tags:
+            add(_paired_marks(source, expected, observed, run), 2)
+        add(_break_count(source, expected, run), 1)
         add(_preserved_boundaries(source, expected, run), 3)
         add(_passing_neighbors(source, expected, run), 2)
         add(_text_variants(source, expected, observed, run), 4)
