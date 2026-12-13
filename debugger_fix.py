@@ -2154,7 +2154,8 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
     test, undoing any one independent change makes a test fail or alters no byte (a rewrite that changes its number
     of lines and cannot be matched line to line is refused instead), the original fails again and the proposal passes
-    again. Optional trim_checks(text) observations constrain only reductions:
+    again. A Python file whose check executes it is the exception: the proposal is kept whole, nothing is undone,
+    and the report carries kept_whole. Optional trim_checks(text) observations constrain only reductions:
     a match on the full proposal must remain a match. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
