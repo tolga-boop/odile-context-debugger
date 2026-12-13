@@ -4,6 +4,9 @@ import unittest
 from debugger_fix import repair
 from generated_checks import generate
 
+# 13 Dec 2026: a generated check runs the document as code, so repair() keeps a proposal whole by default.
+# The tests below that are about the reduction itself ask for it with trim=True.
+
 
 class PreserveExamples(unittest.TestCase):
     def test_regression_rejects_first_edit_and_guides_retry(self):
@@ -35,7 +38,7 @@ class PreserveExamples(unittest.TestCase):
         old = "fast = False\ncompat = False\ntimeout = 10\n"
         wanted = "fast = True\ncompat = True\ntimeout = 10\n"
         check = generate(old, "target", "ok", render, preserve=["normal"])
-        result = repair(old, "fix", check, lambda *_: wanted.replace("10", "30"))
+        result = repair(old, "fix", check, lambda *_: wanted.replace("10", "30"), trim=True)
         self.assertEqual(result.get("candidate"), wanted)
         self.assertEqual(result["trimmed"], [3])
 
@@ -158,7 +161,7 @@ class NativeRegressionChecks(unittest.TestCase):
             lambda text, *_: "valid" if "strict = True" in text else "invalid",
             regressions=lambda text: {"valid inputs": "strict = False" in text or "compat = True" in text},
         )
-        result = repair(original, "fix", check, lambda *_: wanted.replace("10", "20"))
+        result = repair(original, "fix", check, lambda *_: wanted.replace("10", "20"), trim=True)
         self.assertEqual(result.get("candidate"), wanted)
 
     def test_missing_assertion_is_inconclusive_even_when_another_passes(self):
@@ -225,7 +228,7 @@ class NumericTrimming(unittest.TestCase):
             return str(n)
 
         check = generate(old, "327", "327 units", render)
-        result = repair(old, "Add units", check, lambda *_: fixed.replace("limit = 2", "limit = 5"))
+        result = repair(old, "Add units", check, lambda *_: fixed.replace("limit = 2", "limit = 5"), trim=True)
         self.assertEqual(result.get("candidate"), fixed)
         self.assertIn("300", {p.source for p in check.trim_probes})
         self.assertTrue(any(False in r.get("preserved", {}).values() for r in result["runs"]))

@@ -36,6 +36,9 @@ class GeneratedCheck:
     probes: tuple
     regressions: object = None
     trim_probes: tuple = ()
+    # This check renders inputs through the document, so the document is running code: prove() keeps a proposal whole
+    # unless the caller passes trim=True (13 Dec 2026; trim_probes then constrain that reduction as before).
+    runs_code = True
 
     def trim_checks(self, document):
         """Protect stable observations during reduction, never grade the initial proposal."""

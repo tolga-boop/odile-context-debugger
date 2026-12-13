@@ -5,6 +5,9 @@ import unittest
 from debugger_fix import repair
 from generated_checks import generate
 
+# 13 Dec 2026: a generated check runs the document as code, so repair() keeps a proposal whole by default.
+# The tests below that are about the reduction itself ask for it with trim=True.
+
 
 class StructuredChecks(unittest.TestCase):
     def test_keep_the_nonempty_tail_without_keeping_an_unrelated_edit(self):
@@ -18,7 +21,7 @@ class StructuredChecks(unittest.TestCase):
             return rest if "or None" in code and rest else "empty"
 
         check = generate(before, '["abc:",1]', 'empty', render)
-        result = repair(before, "Suppress empty remainder", check, lambda *_: fixed.replace("limit = 4", "limit = 7"))
+        result = repair(before, "Suppress empty remainder", check, lambda *_: fixed.replace("limit = 4", "limit = 7"), trim=True)
         self.assertEqual(result.get('candidate'), fixed)
         self.assertTrue(any(json.loads(p.source)[0].startswith("abc:") and len(json.loads(p.source)[0])>4
                             for p in check.trim_probes))
@@ -31,7 +34,7 @@ class StructuredChecks(unittest.TestCase):
             field = 'start' if mode == 'first' else 'end'
             return code.split(field+' = ')[1][0]
         check = generate(old, '{"direction":"first","values":[1,2,3]}', "1", render)
-        r = repair(old, "Repair both directions", check, lambda *_: fixed.replace('False','True'))
+        r = repair(old, "Repair both directions", check, lambda *_: fixed.replace('False','True'), trim=True)
         self.assertEqual(r.get('candidate'), fixed)
 
     def test_no_duplicate_parsed_values_and_no_unstable_or_invalid_samples(self):

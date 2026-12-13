@@ -1,13 +1,16 @@
-"""A proposal for Python code is kept whole when the check runs the code (13 Dec 2026).
+"""Whether a proposal is trimmed is the caller's statement, never a guess (13 Dec 2026).
 
 On unseen pyflakes cases a writer fixed two sibling branches, the examples ran only one, and trimming removed the
-other: the maintainer's own test for it then failed. Keeping only changes that some test reaches was tried and broke a
-second case, where half of a restructured block was undone. Tests can show a change is needed, never that it is
-needless, so trimming is left to checks that only read the text.
+other: the maintainer's own test for it then failed. A first fix guessed whether the check runs the document by
+running a copy with a raise at the top. An independent review the same day showed five ways that went wrong
+(release notes: a failed probe run still ended in a proof, the 60-change limit was skipped, and the guess was wrong
+for a first-line text check, a check that expects the exception, and a docstring sharing a line with a statement).
+Now prove(trim=False), or runs_code = True on the check's class, keeps the proposal whole, and both limits still apply.
 """
 import unittest
 
-from debugger_fix import _import_probe, prove
+from debugger_fix import prove, repair
+from generated_checks import GeneratedCheck, generate
 
 DOC = '''"""Field readers."""
 
@@ -26,6 +29,8 @@ def named(fields):
 BOTH = DOC.replace("        names = sorted(fields)\n    return names\n\n\ndef named",
                    "        names = sorted(fields)\n    else:\n        names = []\n    return names\n\n\ndef named")
 BOTH = BOTH[:BOTH.rindex("    return names")] + "    else:\n        names = []\n    return names\n"
+ISSUE = "typed and named fail without their usual argument type"
+D, P = "x = 0\n\ny = 0\n", "x = 1\n\ny = 1\n"
 
 
 def run(text, name, value):
@@ -42,35 +47,126 @@ def typed_only(text):
     return {"typed without a mapping": run(text, "typed", 3) == [], "typed with a mapping": run(text, "typed", {"b": 1, "a": 2}) == ["a", "b"]}
 
 
+class Declared:
+    """The same check, on a class that says it runs the document."""
+    runs_code = True
+
+    def __init__(self):
+        self.seen = []
+
+    def __call__(self, text):
+        self.seen.append(text)
+        return typed_only(text)
+
+
+def first_line(text):
+    return {"x": text.startswith("x = 1\n")}
+
+
+def executes(text):
+    scope = {}
+    try:
+        exec(text, scope)
+        return {"x": scope.get("x") == 1}
+    except Exception:
+        return {"x": False}
+
+
 class KeptWhole(unittest.TestCase):
-    def test_sibling_fix_no_test_reaches_is_kept(self):
-        self.assertEqual(run(BOTH, "named", 3), [])
-        r = prove(DOC, "typed and named fail without their usual argument type", typed_only, lambda *_: BOTH)
-        self.assertEqual((r["status"], r["trimmed"], r["kept_whole"]), ("proved", [], True))
-        self.assertEqual(r["candidate"], BOTH)
+    def test_trim_false_keeps_a_sibling_fix_no_test_reaches(self):
+        r = prove(DOC, ISSUE, typed_only, lambda *_: BOTH, trim=False)
+        self.assertEqual((r["status"], r["trimmed"], r["kept_whole"], r["candidate"]), ("proved", [], True, BOTH))
         self.assertEqual(run(r["candidate"], "named", 3), [])
 
-    def test_nothing_is_trimmed_from_code_the_check_runs(self):
-        noisy = BOTH.replace("def typed(fields):\n", "def typed(fields):\n    fields = fields\n")
-        r = prove(DOC, "typed and named fail without their usual argument type", typed_only, lambda *_: noisy)
-        self.assertEqual((r["status"], r["trimmed"], r["candidate"]), ("proved", [], noisy))
-
-    def test_a_proposal_that_fails_the_check_is_still_refused(self):
-        r = prove(DOC, "typed fails without a mapping", typed_only, lambda *_: DOC.replace("sorted(fields)", "list(fields)"))
-        self.assertEqual(r["status"], "unproved")
-
-    def test_check_that_only_reads_text_trims_as_before(self):
-        reads = lambda text: {"typed has a fallback": text.count("else:") >= 1 and text.index("else:") < text.index("def named")}
-        r = prove(DOC, "typed fails without a mapping", reads, lambda *_: BOTH)
+    def test_a_check_class_can_declare_that_it_runs_the_document(self):
+        check = Declared()
+        r = prove(DOC, ISSUE, check, lambda *_: BOTH)
+        self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, BOTH))
+        # nothing but the original and the proposal was ever run: no probe, no trial version
+        self.assertEqual(set(check.seen), {DOC, BOTH})
+        r = prove(DOC, ISSUE, Declared(), lambda *_: BOTH, trim=True)
         self.assertEqual((r["status"], r["kept_whole"]), ("proved", False))
         self.assertEqual(r["candidate"].count("else:"), 1)
 
-    def test_import_probe_keeps_docstring_and_future_imports_first(self):
-        text = '"""Doc."""\nfrom __future__ import annotations\nimport os\n'
-        probe = _import_probe(text)
-        self.assertTrue(probe.startswith('"""Doc."""\nfrom __future__ import annotations\nraise AssertionError'))
-        self.assertIsNone(_import_probe("def broken(:\n"))
-        self.assertIsNone(_import_probe('"""Only a docstring."""\n'))
+    def test_the_default_for_a_plain_function_is_unchanged(self):
+        r = prove(DOC, ISSUE, typed_only, lambda *_: BOTH)
+        self.assertEqual((r["status"], r["kept_whole"]), ("proved", False))
+        self.assertEqual(r["candidate"].count("else:"), 1)
+
+    def test_nothing_is_trimmed_when_kept_whole(self):
+        noisy = BOTH.replace("def typed(fields):\n", "def typed(fields):\n    fields = fields\n")
+        r = prove(DOC, ISSUE, typed_only, lambda *_: noisy, trim=False)
+        self.assertEqual((r["status"], r["trimmed"], r["candidate"]), ("proved", [], noisy))
+
+    def test_a_proposal_that_fails_the_check_is_still_refused(self):
+        r = prove(DOC, ISSUE, typed_only, lambda *_: DOC.replace("sorted(fields)", "list(fields)"), trim=False)
+        self.assertEqual(r["status"], "unproved")
+
+    def test_the_sixty_change_limit_applies_when_kept_whole(self):
+        large = "x = 1\n" + "".join(f"extra_{i} = 1\n" for i in range(61))
+        for check in (first_line, executes):
+            for trim in (False, True, None):
+                r = prove("x = 0\n", "fix x", check, lambda *_: large, attempts=1, trim=trim)
+                self.assertEqual(r["status"], "unproved", (check.__name__, trim))
+                self.assertIn("too many separate changes", r["attempts"][-1]["reason"])
+
+    def test_an_unmatched_rewrite_is_refused_when_kept_whole(self):
+        old = "x = 0\nalpha = 1\nbeta = 2\ngamma = 3\n"
+        new = "x = 1\nomega = [9, 8, 7, 6]\n"
+        whole = prove(old, "fix x", executes, lambda *_: new, attempts=1, trim=False)
+        trimmed = prove(old, "fix x", executes, lambda *_: new, attempts=1, trim=True)
+        self.assertEqual(whole["status"], "unproved")
+        self.assertIn("matched one to one", whole["attempts"][-1]["reason"])
+        self.assertEqual(trimmed["status"], "proved")
+
+    def test_no_run_is_added_and_a_raising_check_is_never_swallowed(self):
+        calls = []
+
+        def raising(text):
+            calls.append(text)
+            scope = {}
+            exec(text, scope)          # a candidate's exception escapes this check
+            return {"x": scope["x"] == 1}
+
+        r = prove(D, "fix x", raising, lambda *_: P, attempts=1, trim=False)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", P))
+        self.assertFalse(any("error" in x or "invalid" in x for x in r["runs"]))
+        self.assertEqual(set(calls), {D, P})
+
+    def test_the_cases_the_guess_got_wrong(self):
+        # a text check that looks at the first line: trimmed as before unless the caller says otherwise
+        r = prove(D, "fix x", first_line, lambda *_: P, attempts=1)
+        self.assertEqual((r["kept_whole"], r["candidate"]), (False, "x = 1\n\ny = 0\n"))
+
+        # a check that runs the file and expects an exception
+        def expects(text):
+            try:
+                exec(text, {})
+            except AssertionError:
+                return {"reject invalid input": True}
+            return {"reject invalid input": False}
+
+        d, p = D + "\nassert x == 0\n", P + "\nassert x == 0\n"
+        r = prove(d, "fix x", expects, lambda *_: p, attempts=1, trim=False)
+        self.assertEqual((r["kept_whole"], r["candidate"]), (True, p))
+        # a docstring and the first statement on one line
+        d = '"""Module."""; x = 0\n\ny = 0\n'
+        p = d.replace("= 0", "= 1")
+        r = prove(d, "fix x", executes, lambda *_: p, attempts=1, trim=False)
+        self.assertEqual((r["kept_whole"], r["candidate"]), (True, p))
+
+    def test_trim_must_be_a_boolean_or_none(self):
+        for bad in (0, 1, "no", []):
+            with self.assertRaises(ValueError):
+                prove(D, "fix x", first_line, lambda *_: P, trim=bad)
+
+    def test_repair_passes_the_setting_on_and_generated_checks_declare_it(self):
+        self.assertIs(GeneratedCheck.runs_code, True)
+        r = repair(DOC, ISSUE, typed_only, lambda *_: BOTH, trim=False)
+        self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, BOTH))
+        check = generate(DOC, "3", "[]", lambda text, source, options: repr(run(text, "typed", eval(source))))
+        r = repair(DOC, ISSUE, check, lambda *_: BOTH)
+        self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, BOTH))
 
 
 if __name__ == "__main__":

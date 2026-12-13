@@ -1899,33 +1899,6 @@ def _change_groups(changes, original_spans, proposed_spans):
     return groups
 
 
-_PROBE = "raise AssertionError('reduction probe: this file ran')"
-
-
-def _import_probe(text):
-    """The file with a raising statement before its first real statement (after a docstring and __future__ imports),
-    or None. A check that still passes on it never runs the file: it reads the text."""
-    try:
-        body = ast.parse(text).body
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    first = next((n for i, n in enumerate(body) if not (
-        (i == 0 and isinstance(n, ast.Expr) and isinstance(getattr(n, "value", None), ast.Constant)
-         and isinstance(n.value.value, str))
-        or (isinstance(n, ast.ImportFrom) and n.module == "__future__"))), None)
-    if first is None or first.col_offset:
-        return None
-    lines = text.splitlines(True)
-    at = min([first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]) - 1
-    eol = next((x[len(x.rstrip("\r\n")):] for x in lines if x[-1:] in "\r\n"), "\n")
-    probe = "".join(lines[:at] + [_PROBE + eol] + lines[at:])
-    try:
-        ast.parse(probe)
-    except (SyntaxError, ValueError, RecursionError):
-        return None
-    return probe
-
-
 def _trim(lines, new, changes, passes, original_spans, proposed_spans, subtrials):
     """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
     and again until undoing any one kept change either makes a test fail or alters no byte of the text: dropping one
@@ -2144,7 +2117,7 @@ def _encodable(text):
     return True
 
 
-def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_trial=None, _function_spans=None):
+def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=None, _allow_trial=None, _function_spans=None):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
 
@@ -2154,12 +2127,20 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
     {stable_test_id: passed_bool}. Proved means: the original fails the same way twice, the proposal passes every
     test, undoing any one independent change makes a test fail or alters no byte (a rewrite that changes its number
     of lines and cannot be matched line to line is refused instead), the original fails again and the proposal passes
-    again. A Python file whose check executes it is the exception: the proposal is kept whole, nothing is undone,
-    and the report carries kept_whole. Optional trim_checks(text) observations constrain only reductions:
+    again. trim=False keeps the proposal whole: no change is undone and the report carries kept_whole. Use it when
+    the check runs the document as code, because a passing test cannot show that a change to running code is
+    needless. trim=None (the default) trims unless the check's class sets runs_code = True; trim=True always trims.
+    The 60-change limit and the refusal of an unmatched rewrite apply either way. Optional trim_checks(text)
+    observations constrain only reductions:
     a match on the full proposal must remain a match. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
         raise ValueError(_ATTEMPTS)
+    if trim is not None and type(trim) is not bool:
+        raise ValueError("trim must be True, False or None")
+    # The caller says whether the check runs the document as code: explicitly, or on the check's class. Guessing it by
+    # running a modified file was tried on 13 Dec 2026 and guessed wrong both ways (review, five findings).
+    whole = (getattr(type(check), "runs_code", False) is True) if trim is None else not trim
     # The check is handed the original exactly as given; the line accounting reads a plain copy of its text, so a str
     # subclass can change neither (ninth and tenth reviews).
     text = str.__str__(document) if isinstance(document, str) else document
@@ -2239,22 +2220,6 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
             raise _Unjudged("the check failed or its tests changed on a trial version")
         return all(r.values()) and preserves(preservation(text))
 
-    def runs_the_file(candidate):
-        """Python code whose check executes it. Such a proposal is kept whole: tests show that a change is needed, never
-        that it is needless, and trimming has thrown away correct halves of fixes on three projects (12 and 13 Dec
-        2026: running_min/running_max, split_after, pyflakes TypedDict/NamedTuple, pyflakes del handling). A check
-        that passes with a raise at the top of the file only reads the text, and trimming works on it as before."""
-        if python_spans is None:
-            return False
-        top = _import_probe(candidate)
-        if top is None:
-            return False
-        if len(trials) >= MAX_TRIAL_RUNS:
-            raise _Unjudged(f"checking this proposal change by change takes more than {MAX_TRIAL_RUNS} trial runs of the check")
-        trials.append(1)
-        r = observe(top)
-        return r is not None and r.keys() == original.keys() and not all(r.values())
-
     feedback = None
     for _ in range(attempts):
         try:
@@ -2283,14 +2248,16 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
                 baseline = confirmed = preservation(candidate)
                 if any(type(v) is str for v in baseline.values()) and preservation(candidate) != baseline:
                     raise _Unjudged("the full proposal gave unstable results on neighboring inputs")
-                whole = runs_the_file(candidate)
                 for _ in range(MAX_CHANGES + 1):
-                    if whole:
-                        break
                     new = candidate.splitlines(True)
                     changes = _line_changes(lines, new)
                     if _size(changes) > MAX_CHANGES:
                         gap = f"too many separate changes to check one by one ({_size(changes)}): change only what the complaint needs"
+                        break
+                    if whole:
+                        # Kept whole: nothing is undone. The size limit above and the refusal of a rewrite that
+                        # cannot be matched line to line still apply.
+                        gap = _unshown(changes, set(range(len(changes))))
                         break
                     subtrials = []
                     candidate_spans = _python_expressions(candidate, lines, changes, subtrials) if python_spans is not None else []
@@ -2338,7 +2305,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
     return report("unproved", failing=failing)
 
 
-def repair(document, issue, check, write=None, *, attempts=2):
+def repair(document, issue, check, write=None, *, attempts=2, trim=None):
     """The debugger's own edit first, then the writer, each under prove() with the team's test (9 Dec 2026).
 
     propose()'s edit is kept when proved (one attempt, no retry). The writer, if any, is asked only when that edit is
@@ -2352,7 +2319,7 @@ def repair(document, issue, check, write=None, *, attempts=2):
     edit = propose(document, issue)
     rules, baseline = "no edit", None
     if edit is not None and edit != document:
-        first = prove(document, issue, check, lambda d, i, feedback: edit if feedback is None else None, attempts=1)
+        first = prove(document, issue, check, lambda d, i, feedback: edit if feedback is None else None, attempts=1, trim=trim)
         if first["status"] == "proved":
             return dict(first, proposer="rules", rules="proved")
         if first["status"] != "unproved":
@@ -2363,7 +2330,7 @@ def repair(document, issue, check, write=None, *, attempts=2):
         rules, baseline = first["status"], first["runs"][0]["tests"]
     # "is None", not truthiness: a writer object may well be false (ninth review)
     asked = write if write is not None else (lambda d, i, feedback: None)
-    final = prove(document, issue, check, asked, attempts=attempts, _baseline=baseline)
+    final = prove(document, issue, check, asked, attempts=attempts, trim=trim, _baseline=baseline)
     return dict(final, proposer="writer" if write is not None and final["status"] == "proved" else None, rules=rules)
 
 
