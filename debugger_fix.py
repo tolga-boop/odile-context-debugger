@@ -1899,6 +1899,33 @@ def _change_groups(changes, original_spans, proposed_spans):
     return groups
 
 
+_PROBE = "raise AssertionError('reduction probe: this file ran')"
+
+
+def _import_probe(text):
+    """The file with a raising statement before its first real statement (after a docstring and __future__ imports),
+    or None. A check that still passes on it never runs the file: it reads the text."""
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    first = next((n for i, n in enumerate(body) if not (
+        (i == 0 and isinstance(n, ast.Expr) and isinstance(getattr(n, "value", None), ast.Constant)
+         and isinstance(n.value.value, str))
+        or (isinstance(n, ast.ImportFrom) and n.module == "__future__"))), None)
+    if first is None or first.col_offset:
+        return None
+    lines = text.splitlines(True)
+    at = min([first.lineno] + [d.lineno for d in getattr(first, "decorator_list", [])]) - 1
+    eol = next((x[len(x.rstrip("\r\n")):] for x in lines if x[-1:] in "\r\n"), "\n")
+    probe = "".join(lines[:at] + [_PROBE + eol] + lines[at:])
+    try:
+        ast.parse(probe)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    return probe
+
+
 def _trim(lines, new, changes, passes, original_spans, proposed_spans, subtrials):
     """Drop each separate change the tests do not need (8 Dec 2026: a proved fix also rewrote another example), again
     and again until undoing any one kept change either makes a test fail or alters no byte of the text: dropping one
@@ -2211,6 +2238,22 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
             raise _Unjudged("the check failed or its tests changed on a trial version")
         return all(r.values()) and preserves(preservation(text))
 
+    def runs_the_file(candidate):
+        """Python code whose check executes it. Such a proposal is kept whole: tests show that a change is needed, never
+        that it is needless, and trimming has thrown away correct halves of fixes on three projects (12 and 13 Dec
+        2026: running_min/running_max, split_after, pyflakes TypedDict/NamedTuple, pyflakes del handling). A check
+        that passes with a raise at the top of the file only reads the text, and trimming works on it as before."""
+        if python_spans is None:
+            return False
+        top = _import_probe(candidate)
+        if top is None:
+            return False
+        if len(trials) >= MAX_TRIAL_RUNS:
+            raise _Unjudged(f"checking this proposal change by change takes more than {MAX_TRIAL_RUNS} trial runs of the check")
+        trials.append(1)
+        r = observe(top)
+        return r is not None and r.keys() == original.keys() and not all(r.values())
+
     feedback = None
     for _ in range(attempts):
         try:
@@ -2239,7 +2282,10 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
                 baseline = confirmed = preservation(candidate)
                 if any(type(v) is str for v in baseline.values()) and preservation(candidate) != baseline:
                     raise _Unjudged("the full proposal gave unstable results on neighboring inputs")
+                whole = runs_the_file(candidate)
                 for _ in range(MAX_CHANGES + 1):
+                    if whole:
+                        break
                     new = candidate.splitlines(True)
                     changes = _line_changes(lines, new)
                     if _size(changes) > MAX_CHANGES:
@@ -2286,7 +2332,7 @@ def prove(document, issue, check, write, *, attempts=2, _baseline=None, _allow_t
             except _Unjudged as stop:
                 return report("inconclusive", reason=str(stop))
             return report("proved", candidate=candidate, lines=_changes(lines, candidate), fixed=failing,
-                          trimmed=trimmed)
+                          trimmed=trimmed, kept_whole=whole)
         feedback = sorted(k for k, v in result.items() if not v)
     return report("unproved", failing=failing)
 
