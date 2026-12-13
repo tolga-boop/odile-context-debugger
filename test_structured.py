@@ -75,7 +75,7 @@ class StructuredChecks(unittest.TestCase):
             seen.append(raw)
             return str(len(seen))
         check = generate('answer = 0', '[true]', 'yes', render)
-        result = repair('answer = 0', 'fix', check, lambda *_: 'answer = 1')
+        result = repair('answer = 0', 'fix', check, lambda *_: 'answer = 1', trim=True)
         self.assertEqual(result['status'], 'inconclusive')
 
     def test_public_preservation_examples_survive_and_do_not_get_generated_twice(self):

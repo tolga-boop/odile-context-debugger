@@ -119,19 +119,87 @@ class KeptWhole(unittest.TestCase):
         self.assertIn("matched one to one", whole["attempts"][-1]["reason"])
         self.assertEqual(trimmed["status"], "proved")
 
-    def test_no_run_is_added_and_a_raising_check_is_never_swallowed(self):
+    def test_kept_whole_runs_the_check_exactly_five_times(self):
         calls = []
 
-        def raising(text):
+        def check(text):
             calls.append(text)
+            return executes(text)
+
+        r = prove(D, "fix x", check, lambda *_: P, attempts=1, trim=False)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", P))
+        self.assertEqual(calls, [D, D, P, D, P])   # original twice, proposal, undo, reapply: no other version
+        self.assertFalse(any("error" in x or "invalid" in x for x in r["runs"]))
+
+    def test_a_check_that_raises_or_misreports_on_the_proposal_is_inconclusive(self):
+        def raises(text):
             scope = {}
-            exec(text, scope)          # a candidate's exception escapes this check
+            exec(text, scope)          # the proposal's exception escapes this check
             return {"x": scope["x"] == 1}
 
-        r = prove(D, "fix x", raising, lambda *_: P, attempts=1, trim=False)
-        self.assertEqual((r["status"], r["candidate"]), ("proved", P))
-        self.assertFalse(any("error" in x or "invalid" in x for x in r["runs"]))
-        self.assertEqual(set(calls), {D, P})
+        def unreadable(text):
+            return {} if "x = 1" in text else {"x": False}
+
+        def renamed(text):
+            return {"other": True} if "x = 1" in text else {"x": False}
+
+        boom = "x = 1\nraise RuntimeError('boom')\n"
+        for check, proposal in ((raises, boom), (unreadable, P), (renamed, P)):
+            for trim in (False, True):
+                r = prove(D, "fix x", check, lambda *_: proposal, attempts=1, trim=trim)
+                self.assertEqual(r["status"], "inconclusive", (check.__name__, trim))
+                self.assertNotIn("candidate", r)
+
+    def test_the_declaration_is_read_from_the_class_without_running_code(self):
+        text = lambda self, document: {"x": "x = 1" in document}
+        trimmed = "x = 1\n\ny = 0\n"
+
+        class Flag:
+            def __get__(self, instance, owner):
+                raise RuntimeError("unavailable")
+
+        class Meta(type):
+            def __getattr__(cls, name):
+                if name == "runs_code":
+                    return True
+                raise AttributeError(name)
+
+        Raising = type("Raising", (), {"runs_code": Flag(), "__call__": text})
+        Dynamic = Meta("Dynamic", (), {"__call__": text})
+        Base = type("Base", (), {"runs_code": True, "__call__": text})
+        Inherits = type("Inherits", (Base,), {})
+        Overrides = type("Overrides", (Base,), {"runs_code": False})
+        Integer = type("Integer", (), {"runs_code": 1, "__call__": text})
+        Plain = type("Plain", (), {"__call__": text})
+        instance_only = Plain()
+        instance_only.runs_code = True
+        for check, whole in ((Raising(), False), (Dynamic(), False), (Base(), True), (Inherits(), True),
+                             (Overrides(), False), (Integer(), False), (instance_only, False)):
+            r = prove(D, "fix x", check, lambda *_: P, attempts=1)
+            self.assertEqual((r["status"], r["kept_whole"], r["candidate"]),
+                             ("proved", whole, P if whole else trimmed), type(check).__name__)
+
+    def test_reduction_only_observations_are_not_consulted_when_kept_whole(self):
+        class Failing:
+            def __call__(self, text):
+                return {"x": text.startswith("x = 1\n")}
+
+            def trim_checks(self, text):
+                raise RuntimeError
+
+        class Unstable(Failing):
+            flips = 0
+
+            def trim_checks(self, text):
+                Unstable.flips += 1
+                return {"neighbour": bool(Unstable.flips % 2)}
+
+        for check in (Failing(), Unstable()):
+            r = prove(D, "fix x", check, lambda *_: P, attempts=1, trim=False)
+            self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, P), type(check).__name__)
+        self.assertEqual(Unstable.flips, 0)
+        # asked to trim, the same observations still decide: a failing one ends the proof
+        self.assertEqual(prove(D, "fix x", Failing(), lambda *_: P, attempts=1, trim=True)["status"], "inconclusive")
 
     def test_the_cases_the_guess_got_wrong(self):
         # a text check that looks at the first line: trimmed as before unless the caller says otherwise

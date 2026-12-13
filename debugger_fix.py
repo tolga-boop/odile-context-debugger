@@ -2117,6 +2117,16 @@ def _encodable(text):
     return True
 
 
+def _declares_runs_code(check):
+    """True only when the check's class, or the nearest base class that names it, sets runs_code to the literal True.
+    Read from the class dictionaries: no descriptor or metaclass code runs, so reading it cannot raise and a value
+    made up on the fly does not count (second review, 13 Dec 2026). An attribute set on the instance is ignored."""
+    for klass in type(check).__mro__:
+        if "runs_code" in vars(klass):
+            return vars(klass)["runs_code"] is True
+    return False
+
+
 def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=None, _allow_trial=None, _function_spans=None):
     """Keep a proposed fix only when the team's own test proves it (8 Dec 2026: "Claude proposes the fix, our
     debugger proves it with your test").
@@ -2131,7 +2141,7 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
     the check runs the document as code, because a passing test cannot show that a change to running code is
     needless. trim=None (the default) trims unless the check's class sets runs_code = True; trim=True always trims.
     The 60-change limit and the refusal of an unmatched rewrite apply either way. Optional trim_checks(text)
-    observations constrain only reductions:
+    observations constrain only reductions and are not consulted when the proposal is kept whole:
     a match on the full proposal must remain a match. attempts is 1 or 2. A run in which the check raises, returns something other than {name: bool} or changes
     its list of tests ends the proof as inconclusive, and nothing more is tried. Never writes files."""
     if type(attempts) is not int or attempts not in (1, 2):
@@ -2140,7 +2150,7 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
         raise ValueError("trim must be True, False or None")
     # The caller says whether the check runs the document as code: explicitly, or on the check's class. Guessing it by
     # running a modified file was tried on 13 Dec 2026 and guessed wrong both ways (review, five findings).
-    whole = (getattr(type(check), "runs_code", False) is True) if trim is None else not trim
+    whole = _declares_runs_code(check) if trim is None else not trim
     # The check is handed the original exactly as given; the line accounting reads a plain copy of its text, so a str
     # subclass can change neither (ninth and tenth reviews).
     text = str.__str__(document) if isinstance(document, str) else document
@@ -2184,7 +2194,8 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
     # during reduction. Boolean checks protect original agreements. Fingerprints
     # protect full-proposal behavior on structured alternatives, including fixes.
     def preservation(text):
-        if not hasattr(type(check), "trim_checks"):
+        if whole or not hasattr(type(check), "trim_checks"):
+            # Nothing is reduced when the proposal is kept whole, so there is nothing for these to constrain.
             return {}
         try:
             results = check.trim_checks(text)
