@@ -2211,7 +2211,13 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
             if not hasattr(type(check), "trim_checks"):
                 return {}
             results = check.trim_checks(text)
-            if not isinstance(results, dict) or not all(
+            if not isinstance(results, dict):
+                raise ValueError("invalid preservation results")
+            # Tested and copied to a plain dict inside the try: a result object whose truth test or item methods
+            # raise is unjudged, not a crash, and nothing reads the original after this (sixth review, 13 Dec 2026).
+            bool(results)
+            results = dict(results)
+            if not all(
                 type(k) is str and k.strip() and
                 (type(v) is bool or (type(v) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", v)))
                 for k, v in results.items()
@@ -2221,7 +2227,7 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
             raise _Unjudged("the preservation check failed") from exc
         if results:
             runs[-1]["preserved"] = dict(results)
-        return dict(results)
+        return results
 
     def preserves(current):
         if current.keys() != baseline.keys():

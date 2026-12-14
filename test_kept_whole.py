@@ -243,6 +243,30 @@ class KeptWhole(unittest.TestCase):
         r = prove(D, "fix x", Check(), lambda *_: P, attempts=1, trim=False)
         self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, P))
 
+    def test_a_result_object_whose_truth_test_raises_is_inconclusive(self):
+        class Untestable(dict):
+            def __bool__(self):
+                raise RuntimeError("unavailable")
+
+        class Ordinary(dict):
+            pass
+
+        def check(results):
+            class Check:
+                def __call__(self, text):
+                    return {"x": "x = 1" in text}
+
+                def trim_checks(self, text):
+                    return results(x=True)
+            return Check()
+
+        r = prove(D, "fix x", check(Untestable), lambda *_: P, attempts=1)
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertNotIn("candidate", r)
+        # a dict subclass that behaves is read as before
+        r = prove(D, "fix x", check(Ordinary), lambda *_: P, attempts=1)
+        self.assertEqual((r["status"], r["candidate"]), ("proved", "x = 1\n\ny = 0\n"))
+
     def test_the_trial_limit_is_where_it_was(self):
         def source(n):
             return "".join(f"x{i} = {int(i < n)}\n# anchor {i}\n" for i in range(50))
