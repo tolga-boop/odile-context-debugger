@@ -2125,11 +2125,13 @@ def _declares_runs_code(check):
     """True only when the check's class, or the nearest base class that names it, sets runs_code to the literal True.
     The MRO and each class dictionary are read through type's own descriptors, so no descriptor on the class and no
     metaclass attribute hook runs: reading it cannot raise, and a value or a dictionary made up on the fly does not
-    count (second and third review, 13 Dec 2026). An attribute set on the instance is ignored."""
+    count (second and third review, 13 Dec 2026). Only a real string key counts, so a key built to collide with the
+    name can neither raise nor stand in for it (fourth review). An attribute set on the instance is ignored."""
     for klass in _TYPE_MRO.__get__(type(check)):
         namespace = _TYPE_DICT.__get__(klass)
-        if "runs_code" in namespace:
-            return namespace["runs_code"] is True
+        for key, value in namespace.items():
+            if type(key) is str and key == "runs_code":
+                return value is True
     return False
 
 

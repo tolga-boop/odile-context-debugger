@@ -198,6 +198,33 @@ class KeptWhole(unittest.TestCase):
             r = prove(D, "fix x", check, lambda *_: P, attempts=1)
             self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", False, "x = 1\n\ny = 0\n"))
 
+    def test_a_colliding_class_key_can_neither_break_nor_fake_the_declaration(self):
+        import warnings
+
+        def colliding(equal):
+            class Key:
+                def __hash__(self):
+                    return hash("runs_code")
+
+                def __eq__(self, other):
+                    if isinstance(equal, Exception):
+                        raise equal
+                    return equal
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")           # Python warns about a non-string class key
+
+                class Check:
+                    locals()[Key()] = True
+
+                    def __call__(self, text):
+                        return {"x": "x = 1" in text}
+            return Check()
+
+        for check in (colliding(RuntimeError("unavailable")), colliding(True)):
+            r = prove(D, "fix x", check, lambda *_: P, attempts=1)
+            self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", False, "x = 1\n\ny = 0\n"))
+
     def test_the_trial_limit_is_where_it_was(self):
         def source(n):
             return "".join(f"x{i} = {int(i < n)}\n# anchor {i}\n" for i in range(50))
