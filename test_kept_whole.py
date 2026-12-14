@@ -179,6 +179,37 @@ class KeptWhole(unittest.TestCase):
             self.assertEqual((r["status"], r["kept_whole"], r["candidate"]),
                              ("proved", whole, P if whole else trimmed), type(check).__name__)
 
+    def test_a_metaclass_can_neither_break_nor_fake_the_declaration(self):
+        text = lambda self, document: {"x": "x = 1" in document}
+
+        def meta(name, value):
+            class Meta(type):
+                def __getattribute__(cls, attribute):
+                    if attribute == name:
+                        if isinstance(value, Exception):
+                            raise value
+                        return value(cls)
+                    return super().__getattribute__(attribute)
+            return Meta("Check", (), {"__call__": text})()
+
+        fake_base = type("Fake", (), {"runs_code": True})
+        for check in (meta("__dict__", RuntimeError("unavailable")), meta("__dict__", lambda cls: {"runs_code": True}),
+                      meta("__mro__", RuntimeError("unavailable")), meta("__mro__", lambda cls: (fake_base, object))):
+            r = prove(D, "fix x", check, lambda *_: P, attempts=1)
+            self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", False, "x = 1\n\ny = 0\n"))
+
+    def test_the_trial_limit_is_where_it_was(self):
+        def source(n):
+            return "".join(f"x{i} = {int(i < n)}\n# anchor {i}\n" for i in range(50))
+
+        def check(text):
+            return {"prefix": any(text.endswith(source(n)) for n in range(46, 51))}
+
+        r = prove(source(0), "fix", check, lambda *_: source(50), attempts=1)
+        self.assertEqual(r["status"], "inconclusive")       # as before 13 Dec: 243 runs, no probe run added
+        self.assertEqual(len(r["runs"]), 243)
+        self.assertIn("240 trial runs", r["reason"])
+
     def test_reduction_only_observations_are_not_consulted_when_kept_whole(self):
         class Failing:
             def __call__(self, text):

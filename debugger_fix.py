@@ -2117,13 +2117,19 @@ def _encodable(text):
     return True
 
 
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_DICT = type.__dict__["__dict__"]
+
+
 def _declares_runs_code(check):
     """True only when the check's class, or the nearest base class that names it, sets runs_code to the literal True.
-    Read from the class dictionaries: no descriptor or metaclass code runs, so reading it cannot raise and a value
-    made up on the fly does not count (second review, 13 Dec 2026). An attribute set on the instance is ignored."""
-    for klass in type(check).__mro__:
-        if "runs_code" in vars(klass):
-            return vars(klass)["runs_code"] is True
+    The MRO and each class dictionary are read through type's own descriptors, so no descriptor on the class and no
+    metaclass attribute hook runs: reading it cannot raise, and a value or a dictionary made up on the fly does not
+    count (second and third review, 13 Dec 2026). An attribute set on the instance is ignored."""
+    for klass in _TYPE_MRO.__get__(type(check)):
+        namespace = _TYPE_DICT.__get__(klass)
+        if "runs_code" in namespace:
+            return namespace["runs_code"] is True
     return False
 
 
