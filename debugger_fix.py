@@ -2213,16 +2213,18 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
             results = check.trim_checks(text)
             if not isinstance(results, dict):
                 raise ValueError("invalid preservation results")
-            # Tested and copied to a plain dict inside the try: a result object whose truth test or item methods
-            # raise is unjudged, not a crash, and nothing reads the original after this (sixth review, 13 Dec 2026).
+            # Read through the object's own items() and truth test, inside the try, so a result object whose methods
+            # raise is unjudged, not a crash; what is validated is exactly what is kept (sixth and seventh reviews,
+            # 13 Dec 2026: a dict() copy taken first skipped an overridden items()).
+            pairs = list(results.items())
             bool(results)
-            results = dict(results)
             if not all(
                 type(k) is str and k.strip() and
                 (type(v) is bool or (type(v) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", v)))
-                for k, v in results.items()
+                for k, v in pairs
             ):
                 raise ValueError("invalid preservation results")
+            results = dict(pairs)
         except Exception as exc:
             raise _Unjudged("the preservation check failed") from exc
         if results:

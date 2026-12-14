@@ -248,6 +248,10 @@ class KeptWhole(unittest.TestCase):
             def __bool__(self):
                 raise RuntimeError("unavailable")
 
+        class Unreadable(dict):
+            def items(self):
+                raise RuntimeError("unavailable")
+
         class Ordinary(dict):
             pass
 
@@ -260,9 +264,11 @@ class KeptWhole(unittest.TestCase):
                     return results(x=True)
             return Check()
 
-        r = prove(D, "fix x", check(Untestable), lambda *_: P, attempts=1)
-        self.assertEqual(r["status"], "inconclusive")
-        self.assertNotIn("candidate", r)
+        # Unreadable: a copy taken before validation skipped its items() and proved (seventh review)
+        for results in (Untestable, Unreadable):
+            r = prove(D, "fix x", check(results), lambda *_: P, attempts=1)
+            self.assertEqual(r["status"], "inconclusive", results.__name__)
+            self.assertNotIn("candidate", r)
         # a dict subclass that behaves is read as before
         r = prove(D, "fix x", check(Ordinary), lambda *_: P, attempts=1)
         self.assertEqual((r["status"], r["candidate"]), ("proved", "x = 1\n\ny = 0\n"))
