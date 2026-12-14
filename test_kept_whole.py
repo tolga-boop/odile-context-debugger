@@ -273,6 +273,31 @@ class KeptWhole(unittest.TestCase):
         r = prove(D, "fix x", check(Ordinary), lambda *_: P, attempts=1)
         self.assertEqual((r["status"], r["candidate"]), ("proved", "x = 1\n\ny = 0\n"))
 
+    def test_a_result_pair_is_read_once_and_kept_as_validated(self):
+        class Pair:
+            def __init__(self):
+                self.calls = 0
+
+            def __iter__(self):
+                self.calls += 1
+                return iter(("x", True if self.calls == 1 else None))
+
+        class Results(dict):
+            def items(self):
+                return [Pair()]
+
+        class Check:
+            def __call__(self, text):
+                return {"x": "x = 1" in text}
+
+            def trim_checks(self, text):
+                return Results(x=True)
+
+        r = prove(D, "fix x", Check(), lambda *_: P, attempts=1)
+        stored = [run["preserved"] for run in r["runs"] if "preserved" in run]
+        self.assertTrue(stored)
+        self.assertTrue(all(value == {"x": True} for value in stored), stored)   # eighth review: was {"x": None}
+
     def test_the_trial_limit_is_where_it_was(self):
         def source(n):
             return "".join(f"x{i} = {int(i < n)}\n# anchor {i}\n" for i in range(50))

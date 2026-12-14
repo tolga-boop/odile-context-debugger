@@ -2214,9 +2214,10 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
             if not isinstance(results, dict):
                 raise ValueError("invalid preservation results")
             # Read through the object's own items() and truth test, inside the try, so a result object whose methods
-            # raise is unjudged, not a crash; what is validated is exactly what is kept (sixth and seventh reviews,
-            # 13 Dec 2026: a dict() copy taken first skipped an overridden items()).
-            pairs = list(results.items())
+            # raise is unjudged, not a crash. Each pair is unpacked once into a plain tuple, so what is validated is
+            # exactly what is kept (sixth to eighth reviews, 13 Dec 2026: a dict() copy taken first skipped an
+            # overridden items(); a pair object unpacked twice could give a second value).
+            pairs = [(k, v) for k, v in results.items()]
             bool(results)
             if not all(
                 type(k) is str and k.strip() and
