@@ -225,6 +225,24 @@ class KeptWhole(unittest.TestCase):
             r = prove(D, "fix x", check, lambda *_: P, attempts=1)
             self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", False, "x = 1\n\ny = 0\n"))
 
+    def test_a_failing_lookup_of_the_reduction_checks_is_inconclusive(self):
+        class Meta(type):
+            def __getattribute__(cls, name):
+                if name == "trim_checks":
+                    raise RuntimeError("unavailable")
+                return super().__getattribute__(name)
+
+        class Check(metaclass=Meta):
+            def __call__(self, text):
+                return {"x": "x = 1" in text}
+
+        r = prove(D, "fix x", Check(), lambda *_: P, attempts=1)
+        self.assertEqual(r["status"], "inconclusive")
+        self.assertNotIn("candidate", r)
+        # told to keep the proposal whole, the reduction checks are never looked up
+        r = prove(D, "fix x", Check(), lambda *_: P, attempts=1, trim=False)
+        self.assertEqual((r["status"], r["kept_whole"], r["candidate"]), ("proved", True, P))
+
     def test_the_trial_limit_is_where_it_was(self):
         def source(n):
             return "".join(f"x{i} = {int(i < n)}\n# anchor {i}\n" for i in range(50))

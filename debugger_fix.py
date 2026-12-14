@@ -2202,10 +2202,14 @@ def prove(document, issue, check, write, *, attempts=2, trim=None, _baseline=Non
     # during reduction. Boolean checks protect original agreements. Fingerprints
     # protect full-proposal behavior on structured alternatives, including fixes.
     def preservation(text):
-        if whole or not hasattr(type(check), "trim_checks"):
+        if whole:
             # Nothing is reduced when the proposal is kept whole, so there is nothing for these to constrain.
             return {}
         try:
+            # Looked up inside the try: a class whose attribute hook raises here is unjudged, not a crash
+            # (fifth review, 13 Dec 2026).
+            if not hasattr(type(check), "trim_checks"):
+                return {}
             results = check.trim_checks(text)
             if not isinstance(results, dict) or not all(
                 type(k) is str and k.strip() and
